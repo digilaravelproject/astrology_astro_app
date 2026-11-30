@@ -7,6 +7,6 @@ class DefaultRes {
   DefaultRes._();
 
   static const String PROJECT_NAME = 'astro_astrologer';
-  static const String PROJECT_VERSION = '1.0.24+24';
+  static const String PROJECT_VERSION = '1.0.25+25';
   static const String = '.env';
 }
