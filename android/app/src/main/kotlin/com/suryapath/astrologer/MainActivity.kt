@@ -25,8 +25,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Bind hardware volume keys directly to voice call stream for OnePlus/Oppo/Vivo/Realme
-        volumeControlStream = AudioManager.STREAM_VOICE_CALL
+        volumeControlStream = AudioManager.USE_DEFAULT_STREAM_TYPE
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -169,6 +168,7 @@ class MainActivity : FlutterActivity() {
     private fun setSpeakerphone(audioManager: AudioManager, enable: Boolean): Boolean {
         return try {
             acquireCallResources(audioManager)
+            volumeControlStream = AudioManager.STREAM_VOICE_CALL
             audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
             var routed = false
 
@@ -242,10 +242,16 @@ class MainActivity : FlutterActivity() {
             releaseCallResources(audioManager)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 audioManager.clearCommunicationDevice()
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager.stopBluetoothSco()
+                @Suppress("DEPRECATION")
+                audioManager.isBluetoothScoOn = false
             }
             @Suppress("DEPRECATION")
             audioManager.isSpeakerphoneOn = false
             audioManager.mode = AudioManager.MODE_NORMAL
+            volumeControlStream = AudioManager.USE_DEFAULT_STREAM_TYPE
             Log.d("AudioRouter", "resetAudio completed")
         } catch (e: Exception) {
             Log.e("AudioRouter", "Error resetting audio: ${e.message}", e)
@@ -274,7 +280,7 @@ class MainActivity : FlutterActivity() {
     override fun onDestroy() {
         try {
             val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            releaseCallResources(audioManager)
+            resetAudio(audioManager)
         } catch (_: Exception) {}
         super.onDestroy()
     }

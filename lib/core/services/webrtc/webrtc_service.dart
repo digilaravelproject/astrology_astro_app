@@ -567,11 +567,8 @@ class WebRTCService {
 
     if (Platform.isAndroid) {
       // Android: Single clean routing path via NativeAudioRouter (uses AudioManager.setCommunicationDevice on Android 12+)
-      // Also synchronize with WebRTC Helper so C++ audio track layer stays aware
+      // Avoid calling Helper.setSpeakerphoneOn on Android to prevent Audio HAL race conditions on Android 12+
       NativeAudioRouter.setSpeakerphoneOn(isSpeakerOn);
-      try {
-        Helper.setSpeakerphoneOn(isSpeakerOn);
-      } catch (_) {}
     } else {
       // iOS: Route through WebRTC Helper to configure AVAudioSession output port
       try {
@@ -753,7 +750,7 @@ class WebRTCService {
     }
   }
 
-  void dispose() {
+  Future<void> dispose() async {
     try {
       _stopPingTimer();
       _iceRecoveryTimer?.cancel();
@@ -765,18 +762,31 @@ class WebRTCService {
       _speakerConfigured = false;
 
       // 1. Stop and dispose all local and remote audio tracks FIRST
-      localStream?.getTracks().forEach((track) => track.stop());
-      localStream?.dispose();
+      final local = localStream;
       localStream = null;
+      if (local != null) {
+        for (final track in local.getTracks()) {
+          await track.stop();
+        }
+        await local.dispose();
+      }
 
-      remoteStream?.getTracks().forEach((track) => track.stop());
-      remoteStream?.dispose();
+      final remote = remoteStream;
       remoteStream = null;
+      if (remote != null) {
+        for (final track in remote.getTracks()) {
+          await track.stop();
+        }
+        await remote.dispose();
+      }
 
       // 2. Close and dispose peer connection
-      peerConnection?.close();
-      peerConnection?.dispose();
+      final pc = peerConnection;
       peerConnection = null;
+      if (pc != null) {
+        await pc.close();
+        await pc.dispose();
+      }
 
       // 3. Stop foreground task service
       try {
@@ -785,7 +795,7 @@ class WebRTCService {
 
       // 4. Reset audio route LAST so C++ WebRTC destructor cannot re-assert MODE_IN_COMMUNICATION
       if (Platform.isAndroid) {
-        NativeAudioRouter.resetAudioRoute();
+        await NativeAudioRouter.resetAudioRoute();
       } else {
         try {
           Helper.setSpeakerphoneOn(false);

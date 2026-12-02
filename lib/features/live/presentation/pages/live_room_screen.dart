@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:astro_astrologer/core/widgets/custom_image_widget.dart';
 import 'package:get/get.dart' hide navigator;
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:astro_astrologer/core/services/webrtc/native_audio_router.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:livekit_client/livekit_client.dart';
@@ -658,6 +660,9 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
       } catch (e) {
         debugPrint('[LIVE] Error disconnecting room: $e');
       }
+    }
+    if (Platform.isAndroid) {
+      await NativeAudioRouter.resetAudioRoute();
     }
 
     if (updateState && mounted) {
