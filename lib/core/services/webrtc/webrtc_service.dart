@@ -531,17 +531,28 @@ class WebRTCService {
   Future<void> _configureAndroidAudio() async {
     if (!Platform.isAndroid || _androidAudioConfigured) return;
     _androidAudioConfigured = true;
+    final androidAudioConfig = AndroidAudioConfiguration(
+      manageAudioFocus: false,
+      androidAudioMode: AndroidAudioMode.inCommunication,
+      androidAudioFocusMode: AndroidAudioFocusMode.gainTransient,
+      androidAudioStreamType: AndroidAudioStreamType.voiceCall,
+      androidAudioAttributesUsageType: AndroidAudioAttributesUsageType.voiceCommunication,
+      androidAudioAttributesContentType: AndroidAudioAttributesContentType.speech,
+    );
     try {
-      await Helper.setAndroidAudioConfiguration(
-        AndroidAudioConfiguration(
-          manageAudioFocus: false,
-          androidAudioMode: AndroidAudioMode.inCommunication,
-          androidAudioFocusMode: AndroidAudioFocusMode.gainTransient,
-          androidAudioStreamType: AndroidAudioStreamType.voiceCall,
-          androidAudioAttributesUsageType: AndroidAudioAttributesUsageType.voiceCommunication,
-          androidAudioAttributesContentType: AndroidAudioAttributesContentType.speech,
-        ),
+      await WebRTC.initialize(
+        options: {
+          'androidUseHardwareAudioProcessing': false,
+          'audioSampleRate': 48000,
+          'audioOutputSampleRate': 48000,
+          'androidAudioConfiguration': androidAudioConfig.toMap(),
+        },
       );
+    } catch (e) {
+      Logger.w('WebRTCService: WebRTC.initialize skipped -> $e');
+    }
+    try {
+      await Helper.setAndroidAudioConfiguration(androidAudioConfig);
     } catch (e) {
       Logger.w('WebRTCService: setAndroidAudioConfiguration skipped -> $e');
     }

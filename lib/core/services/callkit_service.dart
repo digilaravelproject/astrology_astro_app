@@ -505,6 +505,7 @@ class CallkitService {
         if (offerSdp != null && offerSdp.isNotEmpty) 'offer': offerSdp,
       },
       headers: <String, dynamic>{'apiKey': 'Abc@123!', 'platform': 'flutter'},
+      callingNotification: const NotificationParams(showNotification: false),
       android: const AndroidParams(
         isCustomNotification: true,
         isShowLogo: false,
@@ -536,6 +537,9 @@ class CallkitService {
     _programmaticallyEndedCalls.add(sessionId);
     _programmaticallyEndedCalls.add('call_$sessionId');
     _programmaticallyEndedCalls.add('chat_$sessionId');
+    try {
+      await FlutterCallkitIncoming.hideCallkitIncoming(CallKitParams(id: sessionId));
+    } catch (_) {}
     await FlutterCallkitIncoming.endCall(sessionId);
     Future.delayed(const Duration(milliseconds: 2500), () {
       _programmaticallyEndedCalls.remove(sessionId);

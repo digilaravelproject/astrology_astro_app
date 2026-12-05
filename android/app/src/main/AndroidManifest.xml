@@ -62,9 +62,15 @@
         <!-- Foreground Task Service -->
         <service
             android:name="com.pravera.flutter_foreground_task.service.ForegroundService"
-            android:foregroundServiceType="microphone|phoneCall|mediaPlayback"
-            android:stopWithTask="false"
+            android:foregroundServiceType="microphone|mediaPlayback"
+            android:stopWithTask="true"
             android:exported="false" />
+
+        <!-- Disable CallKit Telecom ConnectionService to prevent HyperOS / Funtouch OS volume-key and VoIP HAL locks -->
+        <service
+            android:name="com.hiennv.flutter_callkit_incoming.CallkitConnectionService"
+            android:enabled="false"
+            tools:replace="android:enabled" />
         
 
 

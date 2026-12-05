@@ -207,16 +207,15 @@ class SplashController extends GetxController {
     DashboardController.markColdBootChecked();
     Get.offAllNamed(AppRoutes.callScreen);
 
-    // Purge CallKit native record so it doesn't linger in activeCalls
-    FlutterCallkitIncoming.endCall(intent.sessionId.toString());
-    FlutterCallkitIncoming.endAllCalls();
-
     // Only run accept API if CallkitService is NOT already handling the accept!
     if (!CallkitService.isHandlingAcceptedCall && CallkitService.lastAcceptedSessionId != intent.sessionId.toString()) {
       CallkitService.isHandlingAcceptedCall = true;
       CallkitService.lastAcceptedSessionId = intent.sessionId.toString();
       Future(() async {
         try {
+          await SoundVibrationService().stopRingtone();
+          await CallkitService.endCall(intent.sessionId.toString());
+          await Future.delayed(const Duration(milliseconds: 120));
           String finalOfferSdp = ctrl.incomingOfferSdp ?? '';
           if (finalOfferSdp.isEmpty) {
             final fetchedSdp = await ctrl.fetchOfferSdpFromCurrentSession();
@@ -230,7 +229,6 @@ class SplashController extends GetxController {
           } else {
             success = await ctrl.acceptCallDirect();
           }
-          FlutterCallkitIncoming.endCall(intent.sessionId.toString());
           if (success && ctrl.status.value == CallStatus.ongoing) {
             ctrl.session.showOngoingNotification();
           }
@@ -239,6 +237,10 @@ class SplashController extends GetxController {
         }
       });
     } else {
+      Future(() async {
+        await SoundVibrationService().stopRingtone();
+        await CallkitService.endCall(intent.sessionId.toString());
+      });
       print('[SPLASH] CallKit is already handling accept for session ${intent.sessionId}. Skipping redundant accept call.');
     }
   }

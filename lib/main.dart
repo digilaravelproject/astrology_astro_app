@@ -135,6 +135,7 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
         duration: 30000,
         extra: <String, dynamic>{'payload': payloadStr, 'sessionId': parsedSessionId, 'offer': offerSdp},
         headers: <String, dynamic>{'apiKey': 'Abc@123!', 'platform': 'flutter'},
+        callingNotification: const NotificationParams(showNotification: false),
         android: const AndroidParams(
           isCustomNotification: true,
           isShowLogo: false,

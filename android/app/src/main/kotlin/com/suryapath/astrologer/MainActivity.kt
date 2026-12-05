@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.util.Log
+import android.view.KeyEvent
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -91,11 +92,14 @@ class MainActivity : FlutterActivity() {
                         .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build()
-                    val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                    val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
                         .setAudioAttributes(playbackAttributes)
                         .setAcceptsDelayedFocusGain(true)
                         .setOnAudioFocusChangeListener { focusChange ->
                             Log.d("AudioRouter", "onAudioFocusChange: $focusChange")
+                            if (focusChange == AudioManager.AUDIOFOCUS_LOSS) {
+                                audioFocusRequest = null
+                            }
                         }
                         .build()
                     audioFocusRequest = request
@@ -107,7 +111,7 @@ class MainActivity : FlutterActivity() {
                 val res = audioManager.requestAudioFocus(
                     null,
                     AudioManager.STREAM_VOICE_CALL,
-                    AudioManager.AUDIOFOCUS_GAIN
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
                 )
                 Log.d("AudioRouter", "requestAudioFocus legacy result: $res")
             }
@@ -204,13 +208,12 @@ class MainActivity : FlutterActivity() {
                         Log.w("AudioRouter", "No TYPE_BUILTIN_SPEAKER in availableCommunicationDevices")
                     }
                 } else {
-                    // When speaker is OFF, prioritize Bluetooth or wired headset if connected; otherwise strictly route to earpiece
+                    // When speaker is OFF, prioritize wired or Bluetooth headset if connected; otherwise clearCommunicationDevice for clean platform default earpiece
                     val preferred = devices.firstOrNull {
-                        it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
-                        it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
                         it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
                         it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
-                        it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
+                        it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                        it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
                     }
                     if (preferred != null) {
                         if (currentComm?.id != preferred.id) {
@@ -219,7 +222,7 @@ class MainActivity : FlutterActivity() {
                         }
                     } else if (currentComm != null) {
                         audioManager.clearCommunicationDevice()
-                        Log.d("AudioRouter", "No explicit earpiece device enumerated; clearCommunicationDevice() called for platform default earpiece")
+                        Log.d("AudioRouter", "Cleared communicationDevice for platform default earpiece")
                     }
                 }
             } else {
@@ -296,6 +299,20 @@ class MainActivity : FlutterActivity() {
         } catch (e: Exception) {
             false
         }
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (isCallAudioActive && (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)) {
+            val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val direction = if (keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
+                AudioManager.ADJUST_RAISE
+            } else {
+                AudioManager.ADJUST_LOWER
+            }
+            audioManager.adjustStreamVolume(AudioManager.STREAM_VOICE_CALL, direction, AudioManager.FLAG_SHOW_UI)
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
     }
 
     override fun onDestroy() {

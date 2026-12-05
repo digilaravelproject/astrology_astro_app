@@ -135,7 +135,7 @@ class ForegroundTaskService {
         autoRunOnBoot: false,
         allowWakeLock: true,
         allowWifiLock: true,
-        stopWithTask: false,
+        stopWithTask: true,
       ),
     );
   }
@@ -193,7 +193,6 @@ class ForegroundTaskService {
       final List<ForegroundServiceTypes> serviceTypes = (type == 'Call' || type == 'Live')
           ? [
               ForegroundServiceTypes.microphone,
-              ForegroundServiceTypes.phoneCall,
               ForegroundServiceTypes.mediaPlayback,
             ]
           : [
