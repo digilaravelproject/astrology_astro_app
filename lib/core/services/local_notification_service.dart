@@ -40,7 +40,10 @@ class LocalNotificationService {
   static final FlutterLocalNotificationsPlugin _notificationsPlugin =
       FlutterLocalNotificationsPlugin();
 
-  static Future<void> initialize({bool requestPermission = true}) async {
+  static Future<void> initialize({
+    bool requestPermission = true,
+    bool initializeCallkit = false,
+  }) async {
     const AndroidInitializationSettings initializationSettingsAndroid =
         AndroidInitializationSettings('@mipmap/ic_launcher');
 
@@ -62,8 +65,10 @@ class LocalNotificationService {
       onDidReceiveBackgroundNotificationResponse: notificationTapBackground,
     );
 
-    // Initialize CallKit service
-    CallkitService.init();
+    // Initialize CallKit service only when explicitly requested from main UI isolate
+    if (initializeCallkit) {
+      CallkitService.init();
+    }
 
     // Pre-create notification channels explicitly
 

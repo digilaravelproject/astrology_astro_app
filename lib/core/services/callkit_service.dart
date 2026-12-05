@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:astro_astrologer/core/services/foreground_task_service.dart';
 import 'package:astro_astrologer/core/enums/session_status_enums.dart';
@@ -23,6 +24,7 @@ import 'package:astro_astrologer/features/splash/presentation/controllers/splash
 import 'package:astro_astrologer/features/home/presentation/controllers/dashboard_controller.dart';
 import 'package:astro_astrologer/routes/route_helper.dart';
 import 'package:astro_astrologer/routes/app_routes.dart';
+import 'package:astro_astrologer/core/services/diagnostics/audio_debug_logger.dart';
 
 class CallkitService {
   static String? lastAcceptedSessionId;
@@ -32,6 +34,9 @@ class CallkitService {
   static String? pendingAcceptedCallerName;
   static String? pendingAcceptedCallerAvatar;
   static final Map<String, int> _recentCallkitSessions = {};
+  static StreamSubscription<CallEvent?>? _eventSubscription;
+  static bool _isInitialized = false;
+  static String? _activeAcceptKey;
 
   static void resetAcceptedFlags() {
     isHandlingAcceptedCall = false;
@@ -39,6 +44,7 @@ class CallkitService {
     pendingAcceptedSessionId = null;
     pendingAcceptedCallerName = null;
     pendingAcceptedCallerAvatar = null;
+    _activeAcceptKey = null;
   }
 
   static void _navigateDirectlyToCallScreen(CallController ctrl) async {
@@ -129,13 +135,23 @@ class CallkitService {
   }
 
   static void init() {
-    FlutterCallkitIncoming.onEvent.listen((CallEvent? event) async {
+    if (_isInitialized && _eventSubscription != null) {
+      return;
+    }
+    _isInitialized = true;
+    _eventSubscription?.cancel();
+    _eventSubscription = FlutterCallkitIncoming.onEvent.listen((CallEvent? event) async {
       switch (event) {
         // ──────────────────────────────────────────────────────────────
         // ACCEPT
         // ──────────────────────────────────────────────────────────────
         case CallEventActionCallAccept():
           debugPrint('CallKit: ACCEPTED');
+          AudioDebugLogger.instance.logAsync(
+            'CallKit',
+            'CallEventActionCallAccept',
+            extra: {'sessionId': event.callKitParams.id},
+          );
           String? payload = event.callKitParams.extra?['payload'] as String?;
           final callerName = event.callKitParams.nameCaller;
           final sessionId = event.callKitParams.id;
@@ -162,6 +178,11 @@ class CallkitService {
             debugPrint('CallKit: ERROR - Payload is still null after reconstruction attempt!');
             break;
           }
+          if (_activeAcceptKey == payload && (isHandlingAcceptedCall || isHandlingAcceptedChat)) {
+            debugPrint('CallKit: Ignoring duplicate accept event for $payload');
+            break;
+          }
+          _activeAcceptKey = payload;
           debugPrint('CallKit: Processing payload: $payload');
           
           // Force app to launch into foreground immediately
@@ -327,6 +348,11 @@ class CallkitService {
         // ──────────────────────────────────────────────────────────────
         case CallEventActionCallDecline():
           debugPrint('CallKit: DECLINED');
+          AudioDebugLogger.instance.logAsync(
+            'CallKit',
+            'CallEventActionCallDecline',
+            extra: {'sessionId': event.callKitParams.id},
+          );
           resetAcceptedFlags();
           String? payload = event.callKitParams.extra?['payload'] as String?;
           final callerName = event.callKitParams.nameCaller;
@@ -437,6 +463,11 @@ class CallkitService {
 
         case CallEventActionCallEnded():
           debugPrint('CallKit: Call Ended');
+          AudioDebugLogger.instance.logAsync(
+            'CallKit',
+            'CallEventActionCallEnded',
+            extra: {'sessionId': event.callKitParams.id},
+          );
           if (isHandlingAcceptedCall || (Get.isRegistered<CallController>() && Get.find<CallController>().status.value == CallStatus.ongoing)) {
             debugPrint('CallKit: Call is currently ongoing in app. Ignoring CallKit CallEnded event.');
             break;
@@ -521,6 +552,11 @@ class CallkitService {
       ),
     );
     await FlutterCallkitIncoming.showCallkitIncoming(callKitParams);
+    AudioDebugLogger.instance.logAsync(
+      'CallKit',
+      'showCallkitIncoming',
+      extra: {'sessionId': sessionId, 'type': type},
+    );
   }
 
   static Future<void> showIncomingCall(CallKitParams params) async {
@@ -541,6 +577,11 @@ class CallkitService {
       await FlutterCallkitIncoming.hideCallkitIncoming(CallKitParams(id: sessionId));
     } catch (_) {}
     await FlutterCallkitIncoming.endCall(sessionId);
+    AudioDebugLogger.instance.logAsync(
+      'CallKit',
+      'endCall',
+      extra: {'sessionId': sessionId},
+    );
     Future.delayed(const Duration(milliseconds: 2500), () {
       _programmaticallyEndedCalls.remove(sessionId);
       _programmaticallyEndedCalls.remove('call_$sessionId');

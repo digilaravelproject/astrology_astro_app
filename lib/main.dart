@@ -32,7 +32,10 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   try {
     await EnvConfig.load();
     await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
-    await LocalNotificationService.initialize(requestPermission: false);
+    await LocalNotificationService.initialize(
+      requestPermission: false,
+      initializeCallkit: false,
+    );
     try { await ForegroundTaskService.init(); } catch (_) {}
     
     // Initialize WebSocket in background so it can listen to dismissal events immediately

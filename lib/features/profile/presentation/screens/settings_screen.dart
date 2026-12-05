@@ -19,6 +19,8 @@ import 'gallery_screen.dart';
 import 'invoice_screen.dart';
 import 'package:astro_astrologer/features/profile/presentation/widgets/update_address_bottom_sheet.dart';
 import 'package:astro_astrologer/core/widgets/simple_content_screen.dart';
+import 'package:astro_astrologer/core/services/diagnostics/audio_debug_logger.dart';
+import 'package:astro_astrologer/core/utils/custom_snackbar.dart';
 
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key});
@@ -200,11 +202,19 @@ class SettingsScreen extends StatelessWidget {
               title: 'Payment Policy'.tr,
               subtitle: 'Secure transaction and refund info'.tr,
               onTap: () => Get.toNamed(AppRoutes.paymentPolicy),
-
-              // Get.to(() => const SimpleContentScreen(
-              //   title: 'Payment Policy'.tr,
-              //   content: 'Our payment policy ensures secure and transparent transactions...',
-              // )),
+            ),
+            _item(
+              icon: Iconsax.document_download_copy,
+              color: const Color(0xFF0288D1),
+              title: 'Export Audio Debug Logs'.tr,
+              subtitle: 'Share diagnostic audio log file via WhatsApp'.tr,
+              onTap: () async {
+                try {
+                  await AudioDebugLogger.instance.exportLogs();
+                } catch (_) {
+                  CustomSnackBar.showError('Failed to export audio debug logs');
+                }
+              },
               isLast: true,
             ),
           ]),

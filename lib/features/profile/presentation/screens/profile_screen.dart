@@ -31,6 +31,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:share_plus/share_plus.dart';
 import 'dart:io';
 import 'package:astro_astrologer/core/utils/custom_snackbar.dart';
+import 'package:astro_astrologer/core/services/diagnostics/audio_debug_logger.dart';
 
 class ProfileScreen extends StatelessWidget {
   const ProfileScreen({super.key});
@@ -288,6 +289,11 @@ class ProfileScreen extends StatelessWidget {
           title: 'Share App'.tr,
           onTap: () => _shareApp(),
         ),
+        _buildMenuItem(
+          icon: Iconsax.document_download_copy,
+          title: 'Export Audio Debug Logs'.tr,
+          onTap: _exportAudioDebugLogs,
+        ),
       ],
     );
   }
@@ -525,6 +531,14 @@ class ProfileScreen extends StatelessWidget {
             : 'https://apps.apple.com/app/id$appId?action=write-review';
 
     _launchURL(url);
+  }
+
+  Future<void> _exportAudioDebugLogs() async {
+    try {
+      await AudioDebugLogger.instance.exportLogs();
+    } catch (e) {
+      CustomSnackBar.showError('Failed to export audio debug logs');
+    }
   }
 
   Future<void> _shareApp() async {

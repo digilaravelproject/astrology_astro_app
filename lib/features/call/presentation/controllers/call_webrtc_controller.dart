@@ -22,6 +22,7 @@ class CallWebRTCController extends GetxController {
 
   bool isEndingCall = false;
   bool isAccepting = false;
+  bool _isCheckingCurrentSession = false;
 
   Future<bool> acceptCall(String offerSdp) async {
     if (_orchestrator.sessionId == null) return false;
@@ -94,7 +95,10 @@ class CallWebRTCController extends GetxController {
         _orchestrator.session.callStartedAt = DateTime.now();
         final acceptedMillis = DateTime.now().millisecondsSinceEpoch;
         _orchestrator.session.startCallTimer(startedAtMillis: acceptedMillis);
-        _orchestrator.webrtcService.toggleSpeaker(_orchestrator.isSpeakerOn.value);
+        _orchestrator.webrtcService.toggleSpeaker(
+          _orchestrator.isSpeakerOn.value,
+          force: true,
+        );
 
         // Process missed ICE candidates from API response
         final bodyMap = response.body;
@@ -304,6 +308,8 @@ class CallWebRTCController extends GetxController {
   }
 
   Future<void> checkCurrentActiveCallSession({int retries = 0}) async {
+    if (retries == 0 && (_isCheckingCurrentSession || isAccepting)) return;
+    _isCheckingCurrentSession = true;
     try {
       final response = await _apiClient.get(
         AppUrls.currentCallSession,
@@ -384,7 +390,9 @@ class CallWebRTCController extends GetxController {
               _orchestrator.session.startCallTimer();
             }
             
-            if (_orchestrator.webrtcService.peerConnection == null && !isAccepting) {
+            if (_orchestrator.webrtcService.peerConnection == null &&
+                !isAccepting &&
+                !_orchestrator.webrtcService.isStreamInitializing) {
               final offerSdp = session['offer']?.toString() ?? session['offer_sdp']?.toString() ?? session['consumer_sdp']?.toString();
               if (offerSdp != null && offerSdp.isNotEmpty) {
                 await _orchestrator.webrtcService.acceptOffer(_orchestrator.sessionId!, offerSdp);
@@ -465,6 +473,8 @@ class CallWebRTCController extends GetxController {
       }
     } catch (e) {
       debugPrint('checkCurrentActiveCallSession Error: $e');
+    } finally {
+      _isCheckingCurrentSession = false;
     }
   }
 }

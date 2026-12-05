@@ -36,7 +36,7 @@
         android:largeHeap="true" 
         android:usesCleartextTraffic="true" 
         android:label="SURYA PATH ASTROLOGER PANEL" 
-        android:name="${applicationName}" 
+        android:name=".AstroApplication" 
         android:icon="@mipmap/ic_launcher"
         android:allowBackup="false"
         android:fullBackupContent="false"

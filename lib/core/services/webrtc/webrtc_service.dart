@@ -8,6 +8,7 @@ import 'package:astro_astrologer/core/constants/app_urls.dart';
 import 'package:astro_astrologer/core/services/network/api_client.dart';
 import 'package:astro_astrologer/core/services/webrtc/native_audio_router.dart';
 import 'package:astro_astrologer/core/services/foreground_task_service.dart';
+import 'package:astro_astrologer/core/services/diagnostics/audio_debug_logger.dart';
 import 'package:astro_astrologer/core/utils/logger.dart';
 
 class WebRTCService {
@@ -19,11 +20,26 @@ class WebRTCService {
 
   bool _isRemoteDescriptionSet = false;
   bool _androidAudioConfigured = false;
+  bool _isDisposing = false;
+  Completer<void>? _localStreamInitCompleter;
   DateTime? _lastMuteRecoveryTime;
 
   final RxInt currentPingMs = 0.obs;
   Timer? _pingTimer;
   final List<RTCIceCandidate> _remoteCandidateQueue = [];
+  final Set<String> _configuredRemoteTrackIds = <String>{};
+  int _rtpTelemetryTicks = 0;
+
+  bool get isStreamInitializing =>
+      _localStreamInitCompleter != null && !_localStreamInitCompleter!.isCompleted;
+
+  bool get hasActiveResources =>
+      peerConnection != null ||
+      localStream != null ||
+      remoteStream != null ||
+      _activeSessionId != null ||
+      _androidAudioConfigured ||
+      _speakerConfigured;
 
   final Map<String, dynamic> _iceConfig = {
     'iceServers': [
@@ -47,16 +63,32 @@ class WebRTCService {
   };
 
   Future<void> initLocalStream() async {
+    if (_localStreamInitCompleter != null && !_localStreamInitCompleter!.isCompleted) {
+      await _localStreamInitCompleter!.future;
+      if (localStream != null) return;
+    }
+    if (localStream != null) {
+      await initAudioSession();
+      return;
+    }
+    final completer = Completer<void>();
+    _localStreamInitCompleter = completer;
     try {
+      AudioDebugLogger.instance.cancelPendingSessionCheck();
+      AudioDebugLogger.instance.logAsync(
+        'WebRTCService',
+        'initLocalStream_start',
+        extra: {'sessionId': _activeSessionId},
+      );
       await _configureAndroidAudio();
       final Map<String, dynamic> mediaConstraints = {
         'audio': {
           'echoCancellation': true,
           'noiseSuppression': true,
-          'autoGainControl': false, // Hardware DSP handles mic gain; software AGC disabled to prevent OEM collisions
+          'autoGainControl': true,
           'mandatory': {
             'googEchoCancellation': true, // Speaker acoustic echo cancellation
-            'googAutoGainControl': false, // Disable software AGC
+            'googAutoGainControl': true,
             'googAutoGainControl2': false, // Disable AGC2 to prevent clipping & metallic comb-filtering on Xiaomi/Redmi
             'googNoiseSuppression': true, // Background noise suppression
             'googHighpassFilter': true, // Removes low frequency rumble
@@ -82,6 +114,13 @@ class WebRTCService {
     } catch (e) {
       Logger.e('WebRTCService: Error initializing local stream -> $e');
       rethrow;
+    } finally {
+      if (!completer.isCompleted) {
+        completer.complete();
+      }
+      if (identical(_localStreamInitCompleter, completer)) {
+        _localStreamInitCompleter = null;
+      }
     }
   }
 
@@ -154,60 +193,27 @@ class WebRTCService {
 
       peerConnection!.onAddStream = (stream) {
         Logger.d('WebRTCService: Remote stream added via onAddStream.');
-        remoteStream = stream;
-        remoteStream!.getAudioTracks().forEach((track) {
-          track.enabled = true;
-          try {
-            Helper.setVolume(1.0, track);
-          } catch (_) {}
-          track.onMute = () {
-            Logger.w('WebRTCService: Remote audio track MUTED by OS! Auto-recovering...');
-            _recoverFromSystemMute(track, isRemote: true);
-          };
-        });
-        toggleSpeaker(currentSpeakerState);
-        if (onRemoteStreamAdded != null) {
-          onRemoteStreamAdded!(stream);
-        }
+        _attachRemoteAudio(stream);
       };
 
       peerConnection!.onTrack = (event) async {
         Logger.d('WebRTCService: Remote track added via onTrack: ${event.track.kind}');
-        if (event.track.kind == 'audio') {
-          event.track.enabled = true;
+        MediaStream? targetStream =
+            event.streams.isNotEmpty ? event.streams[0] : remoteStream;
+        if (targetStream == null) {
           try {
-            Helper.setVolume(1.0, event.track);
-          } catch (_) {}
-        }
-        if (event.streams.isNotEmpty) {
-          remoteStream = event.streams[0];
-        } else if (remoteStream == null) {
-          try {
-            remoteStream = await createLocalMediaStream('remote_stream_${event.track.id}');
+            targetStream = await createLocalMediaStream('remote_stream_${event.track.id}');
           } catch (e) {
             Logger.e('WebRTCService: Error creating fallback remote stream -> $e');
           }
         }
-        if (remoteStream != null) {
+        if (targetStream != null) {
           try {
-            if (!remoteStream!.getTracks().any((t) => t.id == event.track.id)) {
-              remoteStream!.addTrack(event.track);
+            if (!targetStream.getTracks().any((t) => t.id == event.track.id)) {
+              targetStream.addTrack(event.track);
             }
           } catch (_) {}
-          remoteStream!.getAudioTracks().forEach((track) {
-            track.enabled = true;
-            try {
-              Helper.setVolume(1.0, track);
-            } catch (_) {}
-            track.onMute = () {
-              Logger.w('WebRTCService: Remote audio track MUTED by OS! Auto-recovering...');
-              _recoverFromSystemMute(track, isRemote: true);
-            };
-          });
-          toggleSpeaker(currentSpeakerState);
-          if (onRemoteStreamAdded != null) {
-            onRemoteStreamAdded!(remoteStream!);
-          }
+          _attachRemoteAudio(targetStream, fallbackTrack: event.track);
         }
       };
 
@@ -294,6 +300,11 @@ class WebRTCService {
         );
         return;
       }
+      if (_isRemoteDescriptionSet ||
+          peerConnection!.signalingState == RTCSignalingState.RTCSignalingStateStable) {
+        Logger.d('WebRTCService: Remote answer already applied (state stable). Skipping duplicate.');
+        return;
+      }
       final normalized = _normalizeSdp(answerSdp);
       final optimizedAnswerSdp = optimizeSdpForAudio(normalized);
       RTCSessionDescription answer = RTCSessionDescription(
@@ -362,60 +373,27 @@ class WebRTCService {
 
       peerConnection!.onAddStream = (stream) {
         Logger.d('WebRTCService: Remote stream added via onAddStream.');
-        remoteStream = stream;
-        remoteStream!.getAudioTracks().forEach((track) {
-          track.enabled = true;
-          try {
-            Helper.setVolume(1.0, track);
-          } catch (_) {}
-          track.onMute = () {
-            Logger.w('WebRTCService: Remote audio track MUTED by OS! Auto-recovering...');
-            _recoverFromSystemMute(track, isRemote: true);
-          };
-        });
-        toggleSpeaker(currentSpeakerState);
-        if (onRemoteStreamAdded != null) {
-          onRemoteStreamAdded!(stream);
-        }
+        _attachRemoteAudio(stream);
       };
 
       peerConnection!.onTrack = (event) async {
         Logger.d('WebRTCService: Remote track added via onTrack: ${event.track.kind}');
-        if (event.track.kind == 'audio') {
-          event.track.enabled = true;
+        MediaStream? targetStream =
+            event.streams.isNotEmpty ? event.streams[0] : remoteStream;
+        if (targetStream == null) {
           try {
-            Helper.setVolume(1.0, event.track);
-          } catch (_) {}
-        }
-        if (event.streams.isNotEmpty) {
-          remoteStream = event.streams[0];
-        } else if (remoteStream == null) {
-          try {
-            remoteStream = await createLocalMediaStream('remote_stream_${event.track.id}');
+            targetStream = await createLocalMediaStream('remote_stream_${event.track.id}');
           } catch (e) {
             Logger.e('WebRTCService: Error creating fallback remote stream -> $e');
           }
         }
-        if (remoteStream != null) {
+        if (targetStream != null) {
           try {
-            if (!remoteStream!.getTracks().any((t) => t.id == event.track.id)) {
-              remoteStream!.addTrack(event.track);
+            if (!targetStream.getTracks().any((t) => t.id == event.track.id)) {
+              targetStream.addTrack(event.track);
             }
           } catch (_) {}
-          remoteStream!.getAudioTracks().forEach((track) {
-            track.enabled = true;
-            try {
-              Helper.setVolume(1.0, track);
-            } catch (_) {}
-            track.onMute = () {
-              Logger.w('WebRTCService: Remote audio track MUTED by OS! Auto-recovering...');
-              _recoverFromSystemMute(track, isRemote: true);
-            };
-          });
-          toggleSpeaker(currentSpeakerState);
-          if (onRemoteStreamAdded != null) {
-            onRemoteStreamAdded!(remoteStream!);
-          }
+          _attachRemoteAudio(targetStream, fallbackTrack: event.track);
         }
       };
 
@@ -531,6 +509,7 @@ class WebRTCService {
   Future<void> _configureAndroidAudio() async {
     if (!Platform.isAndroid || _androidAudioConfigured) return;
     _androidAudioConfigured = true;
+    AudioDebugLogger.instance.logAsync('WebRTCService', 'configureAndroidAudio_start');
     final androidAudioConfig = AndroidAudioConfiguration(
       manageAudioFocus: false,
       androidAudioMode: AndroidAudioMode.inCommunication,
@@ -542,9 +521,7 @@ class WebRTCService {
     try {
       await WebRTC.initialize(
         options: {
-          'androidUseHardwareAudioProcessing': false,
-          'audioSampleRate': 48000,
-          'audioOutputSampleRate': 48000,
+          'androidUseHardwareAudioProcessing': true,
           'androidAudioConfiguration': androidAudioConfig.toMap(),
         },
       );
@@ -573,14 +550,25 @@ class WebRTCService {
       return;
     }
     _lastMuteRecoveryTime = now;
+    AudioDebugLogger.instance.logAsync(
+      'WebRTCService',
+      'recoverFromSystemMute',
+      extra: {'isRemote': isRemote, 'speaker': currentSpeakerState},
+    );
     toggleSpeaker(currentSpeakerState);
   }
 
   Future<void> initAudioSession() async {
     if (Platform.isAndroid) {
+      AudioDebugLogger.instance.cancelPendingSessionCheck();
       await _configureAndroidAudio();
       _speakerConfigured = true;
       await NativeAudioRouter.setSpeakerphoneOn(currentSpeakerState);
+      AudioDebugLogger.instance.logAsync(
+        'WebRTCService',
+        'initAudioSession_done',
+        extra: {'speaker': currentSpeakerState},
+      );
     }
   }
 
@@ -590,6 +578,11 @@ class WebRTCService {
     }
     currentSpeakerState = isSpeakerOn;
     _speakerConfigured = true;
+    AudioDebugLogger.instance.logAsync(
+      'WebRTCService',
+      'toggleSpeaker',
+      extra: {'speaker': isSpeakerOn, 'force': force},
+    );
 
     if (Platform.isAndroid) {
       // Android: Single clean routing path via NativeAudioRouter (uses AudioManager.setCommunicationDevice on Android 12+)
@@ -714,6 +707,39 @@ class WebRTCService {
     }
   }
 
+  void _attachRemoteAudio(MediaStream stream, {MediaStreamTrack? fallbackTrack}) {
+    remoteStream = stream;
+    final tracks = stream.getAudioTracks();
+    final Iterable<MediaStreamTrack> audioTracks = tracks.isNotEmpty
+        ? tracks
+        : (fallbackTrack != null && fallbackTrack.kind == 'audio'
+            ? [fallbackTrack]
+            : const <MediaStreamTrack>[]);
+
+    var attachedNewTrack = false;
+    for (final track in audioTracks) {
+      final trackKey = track.id ?? '';
+      final isNew = trackKey.isEmpty || _configuredRemoteTrackIds.add(trackKey);
+      if (!isNew) continue;
+      attachedNewTrack = true;
+      track.enabled = true;
+      try {
+        Helper.setVolume(1.0, track);
+      } catch (_) {}
+      track.onMute = () {
+        Logger.w('WebRTCService: Remote audio track MUTED by OS! Auto-recovering...');
+        _recoverFromSystemMute(track, isRemote: true);
+      };
+    }
+
+    if (attachedNewTrack) {
+      toggleSpeaker(currentSpeakerState);
+      if (onRemoteStreamAdded != null) {
+        onRemoteStreamAdded!(stream);
+      }
+    }
+  }
+
   void _startPingTimer() {
     _stopPingTimer();
     _pingTimer = Timer.periodic(const Duration(seconds: 3), (timer) async {
@@ -724,14 +750,63 @@ class WebRTCService {
       }
       try {
         final stats = await pc.getStats();
-        for (var report in stats) {
-          if (report.type == 'candidate-pair' && report.values['state'] == 'succeeded') {
-            final double? rtt = report.values['currentRoundTripTime'];
+        int? rttMs;
+        int? inPkts;
+        int? inBytes;
+        int? inLost;
+        num? inAudioLevel;
+        int? outPkts;
+        int? outBytes;
+        num? outAudioLevel;
+
+        for (final report in stats) {
+          final v = report.values;
+          final kind = v['kind'] ?? v['mediaType'];
+          if (report.type == 'candidate-pair' && v['state'] == 'succeeded') {
+            final num? rtt = v['currentRoundTripTime'] as num?;
             if (rtt != null) {
-              currentPingMs.value = (rtt * 1000).toInt();
+              rttMs = (rtt * 1000).toInt();
+              currentPingMs.value = rttMs;
             }
-            break;
+          } else if (report.type == 'inbound-rtp' && kind == 'audio') {
+            inPkts = (v['packetsReceived'] as num?)?.toInt();
+            inBytes = (v['bytesReceived'] as num?)?.toInt();
+            inLost = (v['packetsLost'] as num?)?.toInt();
+            inAudioLevel ??= v['audioLevel'] as num?;
+          } else if (report.type == 'outbound-rtp' && kind == 'audio') {
+            outPkts = (v['packetsSent'] as num?)?.toInt();
+            outBytes = (v['bytesSent'] as num?)?.toInt();
+          } else if (report.type == 'track' && kind == 'audio') {
+            if (v['remoteSource'] == true) {
+              inAudioLevel ??= v['audioLevel'] as num?;
+            } else {
+              outAudioLevel ??= v['audioLevel'] as num?;
+            }
+          } else if (report.type == 'media-source' && kind == 'audio') {
+            outAudioLevel ??= v['audioLevel'] as num?;
           }
+        }
+
+        final shouldLogStats = _rtpTelemetryTicks == 0 ||
+            _rtpTelemetryTicks % 3 == 0 ||
+            (inBytes ?? 0) == 0;
+        _rtpTelemetryTicks++;
+        if (shouldLogStats) {
+          AudioDebugLogger.instance.logAsync(
+            'WebRTCStats',
+            'rtp_audio',
+            extra: {
+              'sessionId': _activeSessionId,
+              'inPkts': inPkts ?? 0,
+              'inBytes': inBytes ?? 0,
+              if (inLost != null) 'inLost': inLost,
+              if (inAudioLevel != null) 'inLvl': inAudioLevel.toStringAsFixed(3),
+              'outPkts': outPkts ?? 0,
+              'outBytes': outBytes ?? 0,
+              if (outAudioLevel != null) 'outLvl': outAudioLevel.toStringAsFixed(3),
+              if (rttMs != null) 'rttMs': rttMs,
+            },
+          );
         }
       } catch (e) {
         // PeerConnection may have closed concurrently
@@ -747,6 +822,7 @@ class WebRTCService {
   void _stopPingTimer() {
     _pingTimer?.cancel();
     _pingTimer = null;
+    _rtpTelemetryTicks = 0;
     currentPingMs.value = 0;
   }
 
@@ -775,6 +851,9 @@ class WebRTCService {
   }
 
   Future<void> dispose() async {
+    if (_isDisposing) return;
+    if (!hasActiveResources) return;
+    _isDisposing = true;
     try {
       _stopPingTimer();
       _iceRecoveryTimer?.cancel();
@@ -819,6 +898,13 @@ class WebRTCService {
         ForegroundTaskService.stopService();
       } catch (_) {}
 
+      final closedSessionId = _activeSessionId;
+      AudioDebugLogger.instance.logAsync(
+        'WebRTCService',
+        'dispose_start',
+        extra: {'sessionId': closedSessionId},
+      );
+
       // 4. Reset audio route LAST so C++ WebRTC destructor cannot re-assert MODE_IN_COMMUNICATION
       if (Platform.isAndroid) {
         await NativeAudioRouter.resetAudioRoute();
@@ -831,10 +917,24 @@ class WebRTCService {
       _isRemoteDescriptionSet = false;
       _remoteCandidateQueue.clear();
       _queuedIceCandidates.clear();
+      _configuredRemoteTrackIds.clear();
       _activeSessionId = null;
+      AudioDebugLogger.instance.logAsync(
+        'WebRTCService',
+        'dispose_complete',
+        extra: {'sessionId': closedSessionId},
+      );
+      if (Platform.isAndroid) {
+        AudioDebugLogger.instance.schedulePostSessionCheck(
+          sessionType: 'call',
+          sessionId: closedSessionId?.toString(),
+        );
+      }
       Logger.d('WebRTCService: Disposed peer connection & streams and reset audio route to normal.');
     } catch (e) {
       Logger.e('WebRTCService: Error disposing WebRTC resources -> $e');
+    } finally {
+      _isDisposing = false;
     }
   }
 }

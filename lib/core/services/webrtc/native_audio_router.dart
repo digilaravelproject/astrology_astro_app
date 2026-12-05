@@ -1,6 +1,9 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+
+import '../diagnostics/audio_debug_logger.dart';
 
 class NativeAudioRouter {
   static const MethodChannel _channel = MethodChannel('com.suryapath.app/audio_router');
@@ -12,6 +15,11 @@ class NativeAudioRouter {
     try {
       final res = await _channel.invokeMethod<bool>('setSpeakerphoneOn', {'enable': enable});
       debugPrint('[NativeAudioRouter] setSpeakerphoneOn($enable) -> $res');
+      AudioDebugLogger.instance.logAsync(
+        'NativeAudioRouter',
+        'setSpeakerphoneOn',
+        extra: {'enable': enable, 'result': res},
+      );
       return res ?? false;
     } catch (e) {
       debugPrint('[NativeAudioRouter] Error calling setSpeakerphoneOn: $e');
@@ -25,6 +33,7 @@ class NativeAudioRouter {
     try {
       await _channel.invokeMethod('resetAudioRoute');
       debugPrint('[NativeAudioRouter] resetAudioRoute completed');
+      AudioDebugLogger.instance.logAsync('NativeAudioRouter', 'resetAudioRoute');
     } catch (e) {
       debugPrint('[NativeAudioRouter] Error calling resetAudioRoute: $e');
     }
@@ -46,11 +55,34 @@ class NativeAudioRouter {
     if (!Platform.isAndroid) return false;
     try {
       final res = await _channel.invokeMethod<bool>('setCallVolume', {'ratio': ratio.clamp(0.1, 1.0)});
+      AudioDebugLogger.instance.logAsync(
+        'NativeAudioRouter',
+        'setCallVolume',
+        extra: {'ratio': ratio, 'result': res},
+      );
       return res ?? false;
     } catch (e) {
       debugPrint('[NativeAudioRouter] Error calling setCallVolume: $e');
       return false;
     }
+  }
+
+  /// Read-only snapshot of Android AudioManager mode, stream volumes, and active devices.
+  static Future<Map<String, dynamic>> getAudioStateSnapshot() async {
+    if (!Platform.isAndroid) return const {};
+    try {
+      final raw = await _channel.invokeMapMethod<String, dynamic>('getAudioStateSnapshot');
+      return raw ?? const {};
+    } catch (e) {
+      return {'snapshotError': e.toString()};
+    }
+  }
+
+  /// Registers a handler for read-only native audio callbacks (e.g. audio focus changes).
+  static void setAudioEventHandler(
+    Future<dynamic> Function(MethodCall call)? handler,
+  ) {
+    _channel.setMethodCallHandler(handler);
   }
 }
 

@@ -17,6 +17,7 @@ import 'firebase_options.dart';
 import 'core/services/fcm_notification_service.dart';
 import 'core/services/callkit_service.dart';
 import 'core/services/cold_start_detector.dart';
+import 'core/services/diagnostics/audio_debug_logger.dart';
 
 Future<void> initApp() async {
   // Set environment configuration
@@ -95,4 +96,7 @@ Future<void> initApp() async {
 
   // Detect any cold-start communication intent (CallKit, Local Notification, FCM)
   await ColdStartDetector.detect();
+
+  // Initialize non-breaking audio diagnostic logger
+  await AudioDebugLogger.instance.init();
 }

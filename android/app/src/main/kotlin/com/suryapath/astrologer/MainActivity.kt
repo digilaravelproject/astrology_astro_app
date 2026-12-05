@@ -9,12 +9,15 @@ import android.media.AudioManager
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.util.Log
 import android.view.KeyEvent
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import kotlin.math.roundToInt
 
 class MainActivity : FlutterActivity() {
     private val CHANNEL = "com.suryapath.astrologer/app_retain"
@@ -26,10 +29,15 @@ class MainActivity : FlutterActivity() {
     private var isCallAudioActive = false
     private var currentSpeakerTarget: Boolean? = null
     private var hasAppliedInitialVolume = false
+    private var audioMethodChannel: MethodChannel? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var pendingResetRunnable: Runnable? = null
+    private var startupResetStatus: String = "not_checked"
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         volumeControlStream = AudioManager.USE_DEFAULT_STREAM_TYPE
+        resetAudioIfIdle()
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -55,7 +63,9 @@ class MainActivity : FlutterActivity() {
             }
         }
 
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, AUDIO_CHANNEL).setMethodCallHandler { call, result ->
+        val audioChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, AUDIO_CHANNEL)
+        audioMethodChannel = audioChannel
+        audioChannel.setMethodCallHandler { call, result ->
             val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
             when (call.method) {
                 "setSpeakerphoneOn" -> {
@@ -77,6 +87,9 @@ class MainActivity : FlutterActivity() {
                 }
                 "isSpeakerphoneOn" -> {
                     result.success(isSpeakerOn(audioManager))
+                }
+                "getAudioStateSnapshot" -> {
+                    result.success(buildAudioStateSnapshot(audioManager))
                 }
                 else -> result.notImplemented()
             }
@@ -100,6 +113,7 @@ class MainActivity : FlutterActivity() {
                             if (focusChange == AudioManager.AUDIOFOCUS_LOSS) {
                                 audioFocusRequest = null
                             }
+                            emitAudioFocusEvent(focusChange, audioManager)
                         }
                         .build()
                     audioFocusRequest = request
@@ -178,8 +192,49 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun cancelPendingReset() {
+        pendingResetRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingResetRunnable = null
+    }
+
+    private fun resetAudioIfIdle() {
+        try {
+            if (isCallAudioActive || audioFocusRequest != null) {
+                startupResetStatus = "skipped_active_call_audio"
+                return
+            }
+            val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val commPlaybacks = try {
+                    audioManager.activePlaybackConfigurations.count {
+                        it.audioAttributes.usage == AudioAttributes.USAGE_VOICE_COMMUNICATION
+                    }
+                } catch (_: Exception) {
+                    0
+                }
+                if (commPlaybacks > 0) {
+                    startupResetStatus = "skipped_external_comm_playback($commPlaybacks)"
+                    return
+                }
+            }
+            val currentMode = audioManager.mode
+            val currentSpk = isSpeakerOn(audioManager)
+            if (currentMode != AudioManager.MODE_NORMAL || currentSpk) {
+                Log.d("AudioRouter", "Clearing stale audio state on startup (mode=$currentMode, spk=$currentSpk)")
+                resetAudio(audioManager)
+                startupResetStatus = "cleared_stale_state(prevMode=$currentMode,prevSpk=$currentSpk)"
+            } else {
+                startupResetStatus = "idle_already_normal"
+            }
+        } catch (e: Exception) {
+            startupResetStatus = "error:${e.message}"
+            Log.w("AudioRouter", "resetAudioIfIdle skipped: ${e.message}")
+        }
+    }
+
     private fun setSpeakerphone(audioManager: AudioManager, enable: Boolean): Boolean {
         return try {
+            cancelPendingReset()
             if (!isCallAudioActive || audioFocusRequest == null) {
                 acquireCallResources(audioManager)
                 isCallAudioActive = true
@@ -220,9 +275,22 @@ class MainActivity : FlutterActivity() {
                             routed = audioManager.setCommunicationDevice(preferred)
                             Log.d("AudioRouter", "setCommunicationDevice(${preferred.type}) -> $routed")
                         }
-                    } else if (currentComm != null) {
-                        audioManager.clearCommunicationDevice()
-                        Log.d("AudioRouter", "Cleared communicationDevice for platform default earpiece")
+                    } else {
+                        if (currentComm != null) {
+                            audioManager.clearCommunicationDevice()
+                            Log.d("AudioRouter", "Cleared communicationDevice for platform default earpiece")
+                        }
+                        if (audioManager.communicationDevice?.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
+                            val earpiece = devices.firstOrNull {
+                                it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
+                            }
+                            if (earpiece != null) {
+                                routed = audioManager.setCommunicationDevice(earpiece)
+                                Log.d("AudioRouter", "Fallback setCommunicationDevice(EARPIECE) -> $routed")
+                            }
+                        }
+                        @Suppress("DEPRECATION")
+                        audioManager.isSpeakerphoneOn = false
                     }
                 }
             } else {
@@ -234,15 +302,15 @@ class MainActivity : FlutterActivity() {
             }
             currentSpeakerTarget = enable
 
-            // Only boost initial voice call volume once if it starts too low; never override user's hardware volume keys mid-call
+            // Only boost initial voice call volume once if it starts critically low; avoid clipping on 6-step speaker scales
             if (!hasAppliedInitialVolume) {
                 hasAppliedInitialVolume = true
                 try {
                     val maxVolume = audioManager.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL)
                     val currentVolume = audioManager.getStreamVolume(AudioManager.STREAM_VOICE_CALL)
-                    val minFloor = (maxVolume * 0.5).toInt().coerceAtLeast(1)
+                    val minFloor = (maxVolume * 0.30).toInt().coerceAtLeast(1)
                     if (currentVolume < minFloor) {
-                        val targetVolume = (maxVolume * 0.85).toInt().coerceAtLeast(1)
+                        val targetVolume = (maxVolume * 0.65).roundToInt().coerceIn(1, maxVolume)
                         audioManager.setStreamVolume(AudioManager.STREAM_VOICE_CALL, targetVolume, 0)
                         Log.d("AudioRouter", "Boosted low initial STREAM_VOICE_CALL volume $currentVolume -> $targetVolume/$maxVolume")
                     }
@@ -258,24 +326,45 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun applyResetCommands(audioManager: AudioManager) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            try {
+                audioManager.clearCommunicationDevice()
+            } catch (_: Exception) {}
+        }
+        try {
+            @Suppress("DEPRECATION")
+            audioManager.stopBluetoothSco()
+            @Suppress("DEPRECATION")
+            audioManager.isBluetoothScoOn = false
+            @Suppress("DEPRECATION")
+            audioManager.isSpeakerphoneOn = false
+        } catch (_: Exception) {}
+        audioManager.mode = AudioManager.MODE_NORMAL
+        volumeControlStream = AudioManager.USE_DEFAULT_STREAM_TYPE
+    }
+
     private fun resetAudio(audioManager: AudioManager) {
         try {
+            cancelPendingReset()
             isCallAudioActive = false
             currentSpeakerTarget = null
             hasAppliedInitialVolume = false
             releaseCallResources(audioManager)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                audioManager.clearCommunicationDevice()
-            } else {
-                @Suppress("DEPRECATION")
-                audioManager.stopBluetoothSco()
-                @Suppress("DEPRECATION")
-                audioManager.isBluetoothScoOn = false
-                @Suppress("DEPRECATION")
-                audioManager.isSpeakerphoneOn = false
+            applyResetCommands(audioManager)
+
+            val verifyRunnable = Runnable {
+                try {
+                    if (!isCallAudioActive && audioFocusRequest == null) {
+                        if (audioManager.mode != AudioManager.MODE_NORMAL || isSpeakerOn(audioManager)) {
+                            Log.d("AudioRouter", "Post-reset verify re-applying MODE_NORMAL (mode=${audioManager.mode}, spk=${isSpeakerOn(audioManager)})")
+                            applyResetCommands(audioManager)
+                        }
+                    }
+                } catch (_: Exception) {}
             }
-            audioManager.mode = AudioManager.MODE_NORMAL
-            volumeControlStream = AudioManager.USE_DEFAULT_STREAM_TYPE
+            pendingResetRunnable = verifyRunnable
+            mainHandler.postDelayed(verifyRunnable, 350L)
             Log.d("AudioRouter", "resetAudio completed")
         } catch (e: Exception) {
             Log.e("AudioRouter", "Error resetting audio: ${e.message}", e)
@@ -298,6 +387,140 @@ class MainActivity : FlutterActivity() {
             }
         } catch (e: Exception) {
             false
+        }
+    }
+
+    private fun emitAudioFocusEvent(focusChange: Int, audioManager: AudioManager) {
+        val focusName = when (focusChange) {
+            AudioManager.AUDIOFOCUS_GAIN -> "AUDIOFOCUS_GAIN"
+            AudioManager.AUDIOFOCUS_GAIN_TRANSIENT -> "AUDIOFOCUS_GAIN_TRANSIENT"
+            AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK -> "AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK"
+            AudioManager.AUDIOFOCUS_LOSS -> "AUDIOFOCUS_LOSS"
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> "AUDIOFOCUS_LOSS_TRANSIENT"
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> "AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK"
+            else -> "FOCUS_$focusChange"
+        }
+        val snapshot = buildAudioStateSnapshot(audioManager)
+        runOnUiThread {
+            try {
+                audioMethodChannel?.invokeMethod(
+                    "onAudioFocusChanged",
+                    mapOf(
+                        "focusChange" to focusChange,
+                        "focusName" to focusName,
+                        "snapshot" to snapshot
+                    )
+                )
+            } catch (e: Exception) {
+                Log.w("AudioRouter", "Failed emitting audio focus event: ${e.message}")
+            }
+        }
+    }
+
+    private fun buildAudioStateSnapshot(audioManager: AudioManager): Map<String, Any?> {
+        return try {
+            val mode = audioManager.mode
+            val modeName = when (mode) {
+                AudioManager.MODE_NORMAL -> "MODE_NORMAL"
+                AudioManager.MODE_RINGTONE -> "MODE_RINGTONE"
+                AudioManager.MODE_IN_CALL -> "MODE_IN_CALL"
+                AudioManager.MODE_IN_COMMUNICATION -> "MODE_IN_COMMUNICATION"
+                AudioManager.MODE_CALL_SCREENING -> "MODE_CALL_SCREENING"
+                else -> "MODE_$mode"
+            }
+            val commDev = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                audioManager.communicationDevice?.let {
+                    "${deviceTypeName(it.type)}(${it.type}):${it.productName}"
+                }
+            } else {
+                null
+            }
+            val outputs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                    .map { deviceTypeName(it.type) }
+                    .distinct()
+            } else {
+                emptyList()
+            }
+            @Suppress("DEPRECATION")
+            val scoOn = audioManager.isBluetoothScoOn
+            @Suppress("DEPRECATION")
+            val wiredOn = audioManager.isWiredHeadsetOn
+
+            var activePlayCount = 0
+            var activeCommPlayCount = 0
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                try {
+                    val playConfigs = audioManager.activePlaybackConfigurations
+                    activePlayCount = playConfigs.size
+                    activeCommPlayCount = playConfigs.count {
+                        it.audioAttributes.usage == AudioAttributes.USAGE_VOICE_COMMUNICATION ||
+                        it.audioAttributes.usage == AudioAttributes.USAGE_VOICE_COMMUNICATION_SIGNALLING
+                    }
+                } catch (_: Exception) {}
+            }
+
+            val activeRecSummary = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                try {
+                    audioManager.activeRecordingConfigurations.map { cfg ->
+                        val devType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                            cfg.audioDevice?.type?.toString() ?: "null"
+                        } else {
+                            "na"
+                        }
+                        "src=${cfg.clientAudioSource}(sid=${cfg.clientAudioSessionId},dev=$devType)"
+                    }
+                } catch (_: Exception) {
+                    emptyList()
+                }
+            } else {
+                emptyList()
+            }
+
+            mapOf(
+                "mode" to mode,
+                "modeName" to modeName,
+                "voiceCallVol" to audioManager.getStreamVolume(AudioManager.STREAM_VOICE_CALL),
+                "voiceCallMax" to audioManager.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL),
+                "musicVol" to audioManager.getStreamVolume(AudioManager.STREAM_MUSIC),
+                "musicMax" to audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC),
+                "ringVol" to audioManager.getStreamVolume(AudioManager.STREAM_RING),
+                "ringMax" to audioManager.getStreamMaxVolume(AudioManager.STREAM_RING),
+                "isSpeakerphoneOn" to isSpeakerOn(audioManager),
+                "isBluetoothScoOn" to scoOn,
+                "isWiredHeadsetOn" to wiredOn,
+                "isMicrophoneMute" to audioManager.isMicrophoneMute,
+                "isCallAudioActive" to isCallAudioActive,
+                "hasAudioFocusRequest" to (audioFocusRequest != null),
+                "volumeControlStream" to volumeControlStream,
+                "communicationDevice" to commDev,
+                "outputDevices" to outputs,
+                "activePlaybackCount" to activePlayCount,
+                "activeCommPlaybackCount" to activeCommPlayCount,
+                "activeRecordings" to activeRecSummary,
+                "startupReset" to startupResetStatus,
+                "sdkInt" to Build.VERSION.SDK_INT
+            )
+        } catch (e: Exception) {
+            mapOf("snapshotError" to e.message)
+        }
+    }
+
+    private fun deviceTypeName(type: Int): String {
+        return when (type) {
+            AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> "EARPIECE"
+            AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "SPEAKER"
+            AudioDeviceInfo.TYPE_WIRED_HEADSET -> "WIRED_HEADSET"
+            AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> "WIRED_HEADPHONES"
+            AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> "BT_SCO"
+            AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> "BT_A2DP"
+            AudioDeviceInfo.TYPE_USB_HEADSET -> "USB_HEADSET"
+            AudioDeviceInfo.TYPE_USB_DEVICE -> "USB_DEVICE"
+            AudioDeviceInfo.TYPE_BLE_HEADSET -> "BLE_HEADSET"
+            AudioDeviceInfo.TYPE_BLE_SPEAKER -> "BLE_SPEAKER"
+            AudioDeviceInfo.TYPE_HEARING_AID -> "HEARING_AID"
+            AudioDeviceInfo.TYPE_TELEPHONY -> "TELEPHONY"
+            else -> "TYPE_$type"
         }
     }
 
