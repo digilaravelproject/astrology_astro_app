@@ -403,9 +403,7 @@ class CallSessionController extends GetxController with WidgetsBindingObserver {
     SoundVibrationService().startRingtone('audio/astrolger_app_sound.mp3', loop: true, vibrate: true);
   }
 
-  void stopRingtone() {
-    SoundVibrationService().stopRingtone();
-  }
+  Future<void> stopRingtone() => SoundVibrationService().stopRingtone();
 
   void cleanUp() {
     CallkitService.resetAcceptedFlags();

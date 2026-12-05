@@ -30,7 +30,7 @@ class _CallScreenState extends State<CallScreen> {
     // Use postFrameCallback to avoid setState-during-build error
     WidgetsBinding.instance.addPostFrameCallback((_) {
       FloatingCallBubble.dismiss(stopForegroundService: false);
-      if (controller.sessionId != null) {
+      if (controller.sessionId != null && !CallkitService.isHandlingAcceptedCall) {
         CallkitService.endCall(controller.sessionId.toString());
       }
     });

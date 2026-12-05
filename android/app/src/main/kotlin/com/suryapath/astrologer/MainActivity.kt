@@ -22,6 +22,9 @@ class MainActivity : FlutterActivity() {
     private var audioFocusRequest: AudioFocusRequest? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
+    private var isCallAudioActive = false
+    private var currentSpeakerTarget: Boolean? = null
+    private var hasAppliedInitialVolume = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -30,6 +33,12 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+
+        try {
+            com.cloudwebrtc.webrtc.audio.AudioSwitchManager.setAudioSessionManagementEnabled(false)
+        } catch (e: Exception) {
+            Log.w("AudioRouter", "Could not disable AudioSwitchManager: ${e.message}")
+        }
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).setMethodCallHandler { call, result ->
             if (call.method == "bringToForeground") {
@@ -167,20 +176,30 @@ class MainActivity : FlutterActivity() {
 
     private fun setSpeakerphone(audioManager: AudioManager, enable: Boolean): Boolean {
         return try {
-            acquireCallResources(audioManager)
-            volumeControlStream = AudioManager.STREAM_VOICE_CALL
-            audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
-            var routed = false
+            if (!isCallAudioActive || audioFocusRequest == null) {
+                acquireCallResources(audioManager)
+                isCallAudioActive = true
+            }
+            if (volumeControlStream != AudioManager.STREAM_VOICE_CALL) {
+                volumeControlStream = AudioManager.STREAM_VOICE_CALL
+            }
+            if (audioManager.mode != AudioManager.MODE_IN_COMMUNICATION) {
+                audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+            }
+            var routed = true
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val devices = audioManager.availableCommunicationDevices
+                val currentComm = audioManager.communicationDevice
                 if (enable) {
                     val speakerDevice = devices.firstOrNull {
                         it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
                     }
                     if (speakerDevice != null) {
-                        routed = audioManager.setCommunicationDevice(speakerDevice)
-                        Log.d("AudioRouter", "setCommunicationDevice(SPEAKER) -> $routed")
+                        if (currentComm?.id != speakerDevice.id) {
+                            routed = audioManager.setCommunicationDevice(speakerDevice)
+                            Log.d("AudioRouter", "setCommunicationDevice(SPEAKER) -> $routed")
+                        }
                     } else {
                         Log.w("AudioRouter", "No TYPE_BUILTIN_SPEAKER in availableCommunicationDevices")
                     }
@@ -194,43 +213,42 @@ class MainActivity : FlutterActivity() {
                         it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
                     }
                     if (preferred != null) {
-                        routed = audioManager.setCommunicationDevice(preferred)
-                        Log.d("AudioRouter", "setCommunicationDevice(${preferred.type}) -> $routed")
-                    } else {
-                        // Standard Android fallback: clear communication device so audio routes to the default platform earpiece
+                        if (currentComm?.id != preferred.id) {
+                            routed = audioManager.setCommunicationDevice(preferred)
+                            Log.d("AudioRouter", "setCommunicationDevice(${preferred.type}) -> $routed")
+                        }
+                    } else if (currentComm != null) {
                         audioManager.clearCommunicationDevice()
                         Log.d("AudioRouter", "No explicit earpiece device enumerated; clearCommunicationDevice() called for platform default earpiece")
-                        routed = true
                     }
                 }
             } else {
-                // Android 11 & below (API < 31): Use legacy isSpeakerphoneOn
-                @Suppress("DEPRECATION")
-                audioManager.isSpeakerphoneOn = enable
-                routed = true
-                Log.d("AudioRouter", "Legacy audioManager.isSpeakerphoneOn = $enable")
-            }
-
-            // CRITICAL: On Android 12+ (API 31+), NEVER call audioManager.isSpeakerphoneOn
-            // Overwriting setCommunicationDevice with isSpeakerphoneOn creates a race condition in the
-            // audio HAL on Realme, Oppo, Samsung, Xiaomi, and Infinix, cancelling the chosen communication route.
-
-            // Ensure optimal voice call stream volume for loudspeaker & earpiece so volume levels clearly differ
-            try {
-                val maxVolume = audioManager.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL)
-                if (enable) {
-                    audioManager.setStreamVolume(AudioManager.STREAM_VOICE_CALL, maxVolume, 0)
-                    Log.d("AudioRouter", "Set STREAM_VOICE_CALL volume to max ($maxVolume) for loudspeaker")
-                } else {
-                    val targetEarpieceVolume = (maxVolume * 0.85).toInt().coerceAtLeast(1)
-                    audioManager.setStreamVolume(AudioManager.STREAM_VOICE_CALL, targetEarpieceVolume, 0)
-                    Log.d("AudioRouter", "Set STREAM_VOICE_CALL volume to $targetEarpieceVolume for earpiece")
+                if (currentSpeakerTarget != enable) {
+                    @Suppress("DEPRECATION")
+                    audioManager.isSpeakerphoneOn = enable
+                    Log.d("AudioRouter", "Legacy audioManager.isSpeakerphoneOn = $enable")
                 }
-            } catch (volEx: Exception) {
-                Log.w("AudioRouter", "Could not adjust STREAM_VOICE_CALL volume: ${volEx.message}")
+            }
+            currentSpeakerTarget = enable
+
+            // Only boost initial voice call volume once if it starts too low; never override user's hardware volume keys mid-call
+            if (!hasAppliedInitialVolume) {
+                hasAppliedInitialVolume = true
+                try {
+                    val maxVolume = audioManager.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL)
+                    val currentVolume = audioManager.getStreamVolume(AudioManager.STREAM_VOICE_CALL)
+                    val minFloor = (maxVolume * 0.5).toInt().coerceAtLeast(1)
+                    if (currentVolume < minFloor) {
+                        val targetVolume = (maxVolume * 0.85).toInt().coerceAtLeast(1)
+                        audioManager.setStreamVolume(AudioManager.STREAM_VOICE_CALL, targetVolume, 0)
+                        Log.d("AudioRouter", "Boosted low initial STREAM_VOICE_CALL volume $currentVolume -> $targetVolume/$maxVolume")
+                    }
+                } catch (volEx: Exception) {
+                    Log.w("AudioRouter", "Could not check initial STREAM_VOICE_CALL volume: ${volEx.message}")
+                }
             }
 
-            true
+            routed
         } catch (e: Exception) {
             Log.e("AudioRouter", "Error setting speakerphone: ${e.message}", e)
             false
@@ -239,6 +257,9 @@ class MainActivity : FlutterActivity() {
 
     private fun resetAudio(audioManager: AudioManager) {
         try {
+            isCallAudioActive = false
+            currentSpeakerTarget = null
+            hasAppliedInitialVolume = false
             releaseCallResources(audioManager)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 audioManager.clearCommunicationDevice()
@@ -247,9 +268,9 @@ class MainActivity : FlutterActivity() {
                 audioManager.stopBluetoothSco()
                 @Suppress("DEPRECATION")
                 audioManager.isBluetoothScoOn = false
+                @Suppress("DEPRECATION")
+                audioManager.isSpeakerphoneOn = false
             }
-            @Suppress("DEPRECATION")
-            audioManager.isSpeakerphoneOn = false
             audioManager.mode = AudioManager.MODE_NORMAL
             volumeControlStream = AudioManager.USE_DEFAULT_STREAM_TYPE
             Log.d("AudioRouter", "resetAudio completed")

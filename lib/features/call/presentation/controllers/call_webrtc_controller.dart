@@ -33,7 +33,11 @@ class CallWebRTCController extends GetxController {
     isAccepting = true;
     try {
       _orchestrator.session.isSummaryShown = false;
-      _orchestrator.session.stopRingtone();
+      await _orchestrator.session.stopRingtone();
+      if (!CallkitService.isHandlingAcceptedCall) {
+        await CallkitService.endCall(_orchestrator.sessionId.toString());
+        await Future.delayed(const Duration(milliseconds: 120));
+      }
       _orchestrator.session.ringingTimer?.cancel();
       _orchestrator.isAcceptedLocally = true;
       _orchestrator.status.value = CallStatus.ongoing;
@@ -87,12 +91,10 @@ class CallWebRTCController extends GetxController {
       );
 
       if (response.isSuccess) {
-        // CallkitService.endAllCalls();
         _orchestrator.session.callStartedAt = DateTime.now();
         final acceptedMillis = DateTime.now().millisecondsSinceEpoch;
         _orchestrator.session.startCallTimer(startedAtMillis: acceptedMillis);
-        _orchestrator.session.showOngoingNotification();
-        _orchestrator.webrtcService.toggleSpeaker(_orchestrator.isSpeakerOn.value, force: true);
+        _orchestrator.webrtcService.toggleSpeaker(_orchestrator.isSpeakerOn.value);
 
         // Process missed ICE candidates from API response
         final bodyMap = response.body;

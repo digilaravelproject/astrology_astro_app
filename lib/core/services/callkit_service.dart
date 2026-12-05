@@ -213,11 +213,19 @@ class CallkitService {
               ctrl.incomingOfferSdp = offerFromExtra;
             }
 
+            // Stop any in-app ringtone immediately before navigating
+            SoundVibrationService().stopRingtone();
+
             // Direct instant navigation to CallScreen!
             _navigateDirectlyToCallScreen(ctrl);
 
             // Execute accept call logic in background without blocking navigation
             Future(() async {
+              await SoundVibrationService().stopRingtone();
+              if (sessionId != null) {
+                await CallkitService.endCall(sessionId);
+                await Future.delayed(const Duration(milliseconds: 120));
+              }
               String finalOfferSdp = (ctrl.incomingOfferSdp != null && ctrl.incomingOfferSdp!.contains('v='))
                   ? ctrl.incomingOfferSdp!
                   : '';
@@ -240,9 +248,6 @@ class CallkitService {
                 }
                 debugPrint('CallKit: Accept result success = $success');
 
-                if (sessionId != null) {
-                  FlutterCallkitIncoming.endCall(sessionId);
-                }
                 if (success && ctrl.status.value == CallStatus.ongoing) {
                   ctrl.session.showOngoingNotification();
                 }
@@ -525,6 +530,9 @@ class CallkitService {
   static bool _isEndingAllCalls = false;
 
   static Future<void> endCall(String sessionId) async {
+    if (_programmaticallyEndedCalls.contains(sessionId)) {
+      return;
+    }
     _programmaticallyEndedCalls.add(sessionId);
     _programmaticallyEndedCalls.add('call_$sessionId');
     _programmaticallyEndedCalls.add('chat_$sessionId');

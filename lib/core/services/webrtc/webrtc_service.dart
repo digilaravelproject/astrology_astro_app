@@ -18,6 +18,8 @@ class WebRTCService {
   Function(RTCIceConnectionState)? onConnectionStateChanged;
 
   bool _isRemoteDescriptionSet = false;
+  bool _androidAudioConfigured = false;
+  DateTime? _lastMuteRecoveryTime;
 
   final RxInt currentPingMs = 0.obs;
   Timer? _pingTimer;
@@ -46,6 +48,7 @@ class WebRTCService {
 
   Future<void> initLocalStream() async {
     try {
+      await _configureAndroidAudio();
       final Map<String, dynamic> mediaConstraints = {
         'audio': {
           'echoCancellation': true,
@@ -69,20 +72,13 @@ class WebRTCService {
       localStream!.getAudioTracks().forEach((track) {
         track.onMute = () {
           Logger.w('WebRTCService: Local audio track MUTED by system/OS! Auto-recovering...');
-          if (!currentMuteState) {
-            track.enabled = true;
-            initAudioSession();
-            toggleSpeaker(currentSpeakerState, force: true);
-          }
+          _recoverFromSystemMute(track);
         };
       });
 
-      // Configure audio session for two-way communication
-      await initAudioSession();
-
-      // Apply current mute and speaker routing (earpiece default if false)
+      // Apply current mute and configure single clean audio route (earpiece default if false)
       toggleMute(currentMuteState);
-      toggleSpeaker(currentSpeakerState, force: true); 
+      await initAudioSession();
     } catch (e) {
       Logger.e('WebRTCService: Error initializing local stream -> $e');
       rethrow;
@@ -128,7 +124,7 @@ class WebRTCService {
           _iceRecoveryTimer?.cancel();
           _iceRecoveryTimer = null;
           _startPingTimer();
-          toggleSpeaker(currentSpeakerState, force: true);
+          toggleSpeaker(currentSpeakerState);
         } else if (state == RTCIceConnectionState.RTCIceConnectionStateDisconnected || 
                    state == RTCIceConnectionState.RTCIceConnectionStateFailed) {
           _stopPingTimer();
@@ -149,7 +145,7 @@ class WebRTCService {
           _iceRecoveryTimer?.cancel();
           _iceRecoveryTimer = null;
           _startPingTimer();
-          toggleSpeaker(currentSpeakerState, force: true);
+          toggleSpeaker(currentSpeakerState);
         } else if (state == RTCPeerConnectionState.RTCPeerConnectionStateDisconnected ||
                    state == RTCPeerConnectionState.RTCPeerConnectionStateFailed) {
           _scheduleIceRestart();
@@ -166,15 +162,10 @@ class WebRTCService {
           } catch (_) {}
           track.onMute = () {
             Logger.w('WebRTCService: Remote audio track MUTED by OS! Auto-recovering...');
-            track.enabled = true;
-            try {
-              Helper.setVolume(1.0, track);
-            } catch (_) {}
-            initAudioSession();
-            toggleSpeaker(currentSpeakerState, force: true);
+            _recoverFromSystemMute(track, isRemote: true);
           };
         });
-        toggleSpeaker(currentSpeakerState, force: true);
+        toggleSpeaker(currentSpeakerState);
         if (onRemoteStreamAdded != null) {
           onRemoteStreamAdded!(stream);
         }
@@ -210,15 +201,10 @@ class WebRTCService {
             } catch (_) {}
             track.onMute = () {
               Logger.w('WebRTCService: Remote audio track MUTED by OS! Auto-recovering...');
-              track.enabled = true;
-              try {
-                Helper.setVolume(1.0, track);
-              } catch (_) {}
-              initAudioSession();
-              toggleSpeaker(currentSpeakerState, force: true);
+              _recoverFromSystemMute(track, isRemote: true);
             };
           });
-          toggleSpeaker(currentSpeakerState, force: true);
+          toggleSpeaker(currentSpeakerState);
           if (onRemoteStreamAdded != null) {
             onRemoteStreamAdded!(remoteStream!);
           }
@@ -346,7 +332,7 @@ class WebRTCService {
           _iceRecoveryTimer?.cancel();
           _iceRecoveryTimer = null;
           _startPingTimer();
-          toggleSpeaker(currentSpeakerState, force: true);
+          toggleSpeaker(currentSpeakerState);
         } else if (state == RTCIceConnectionState.RTCIceConnectionStateDisconnected || 
                    state == RTCIceConnectionState.RTCIceConnectionStateFailed) {
           _stopPingTimer();
@@ -367,7 +353,7 @@ class WebRTCService {
           _iceRecoveryTimer?.cancel();
           _iceRecoveryTimer = null;
           _startPingTimer();
-          toggleSpeaker(currentSpeakerState, force: true);
+          toggleSpeaker(currentSpeakerState);
         } else if (state == RTCPeerConnectionState.RTCPeerConnectionStateDisconnected ||
                    state == RTCPeerConnectionState.RTCPeerConnectionStateFailed) {
           _scheduleIceRestart();
@@ -384,15 +370,10 @@ class WebRTCService {
           } catch (_) {}
           track.onMute = () {
             Logger.w('WebRTCService: Remote audio track MUTED by OS! Auto-recovering...');
-            track.enabled = true;
-            try {
-              Helper.setVolume(1.0, track);
-            } catch (_) {}
-            initAudioSession();
-            toggleSpeaker(currentSpeakerState, force: true);
+            _recoverFromSystemMute(track, isRemote: true);
           };
         });
-        toggleSpeaker(currentSpeakerState, force: true);
+        toggleSpeaker(currentSpeakerState);
         if (onRemoteStreamAdded != null) {
           onRemoteStreamAdded!(stream);
         }
@@ -428,15 +409,10 @@ class WebRTCService {
             } catch (_) {}
             track.onMute = () {
               Logger.w('WebRTCService: Remote audio track MUTED by OS! Auto-recovering...');
-              track.enabled = true;
-              try {
-                Helper.setVolume(1.0, track);
-              } catch (_) {}
-              initAudioSession();
-              toggleSpeaker(currentSpeakerState, force: true);
+              _recoverFromSystemMute(track, isRemote: true);
             };
           });
-          toggleSpeaker(currentSpeakerState, force: true);
+          toggleSpeaker(currentSpeakerState);
           if (onRemoteStreamAdded != null) {
             onRemoteStreamAdded!(remoteStream!);
           }
@@ -552,8 +528,47 @@ class WebRTCService {
     }
   }
 
+  Future<void> _configureAndroidAudio() async {
+    if (!Platform.isAndroid || _androidAudioConfigured) return;
+    _androidAudioConfigured = true;
+    try {
+      await Helper.setAndroidAudioConfiguration(
+        AndroidAudioConfiguration(
+          manageAudioFocus: false,
+          androidAudioMode: AndroidAudioMode.inCommunication,
+          androidAudioFocusMode: AndroidAudioFocusMode.gainTransient,
+          androidAudioStreamType: AndroidAudioStreamType.voiceCall,
+          androidAudioAttributesUsageType: AndroidAudioAttributesUsageType.voiceCommunication,
+          androidAudioAttributesContentType: AndroidAudioAttributesContentType.speech,
+        ),
+      );
+    } catch (e) {
+      Logger.w('WebRTCService: setAndroidAudioConfiguration skipped -> $e');
+    }
+  }
+
+  void _recoverFromSystemMute(MediaStreamTrack track, {bool isRemote = false}) {
+    if (peerConnection == null || _activeSessionId == null) return;
+    if (!isRemote && currentMuteState) return;
+    track.enabled = true;
+    if (isRemote) {
+      try {
+        Helper.setVolume(1.0, track);
+      } catch (_) {}
+    }
+    final now = DateTime.now();
+    if (_lastMuteRecoveryTime != null &&
+        now.difference(_lastMuteRecoveryTime!).inMilliseconds < 2000) {
+      return;
+    }
+    _lastMuteRecoveryTime = now;
+    toggleSpeaker(currentSpeakerState);
+  }
+
   Future<void> initAudioSession() async {
     if (Platform.isAndroid) {
+      await _configureAndroidAudio();
+      _speakerConfigured = true;
       await NativeAudioRouter.setSpeakerphoneOn(currentSpeakerState);
     }
   }
@@ -634,8 +649,7 @@ class WebRTCService {
           track.enabled = !currentMuteState;
         });
       }
-      await initAudioSession();
-      toggleSpeaker(currentSpeakerState, force: true);
+      toggleSpeaker(currentSpeakerState);
 
       final RTCSessionDescription offer = await pc.createOffer({
         'iceRestart': true,
@@ -680,9 +694,8 @@ class WebRTCService {
       final modifiedAnswer = RTCSessionDescription(optimizedAnswerSdp, answer.type);
       await pc.setLocalDescription(modifiedAnswer);
 
-      // Re-apply audio session and route
-      await initAudioSession();
-      toggleSpeaker(currentSpeakerState, force: true);
+      // Re-apply audio route
+      toggleSpeaker(currentSpeakerState);
       return modifiedAnswer;
     } catch (e) {
       Logger.e('WebRTCService: Error handling incoming renegotiation offer -> $e');
@@ -757,6 +770,8 @@ class WebRTCService {
       _iceRecoveryTimer = null;
       _isRestartingIce = false;
       _lastIceRestartTime = null;
+      _lastMuteRecoveryTime = null;
+      _androidAudioConfigured = false;
       currentMuteState = false;
       currentSpeakerState = false;
       _speakerConfigured = false;
