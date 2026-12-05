@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:iconsax_flutter/iconsax_flutter.dart';
+import 'package:astro_astrologer/core/constants/app_constants.dart';
 import 'package:astro_astrologer/core/theme/app_colors.dart';
 import 'package:astro_astrologer/core/widgets/app_text.dart';
 import 'package:astro_astrologer/core/widgets/custom_app_bar.dart';
@@ -202,21 +203,23 @@ class SettingsScreen extends StatelessWidget {
               title: 'Payment Policy'.tr,
               subtitle: 'Secure transaction and refund info'.tr,
               onTap: () => Get.toNamed(AppRoutes.paymentPolicy),
+              isLast: !AppConstants.showAudioDebugLogsExport,
             ),
-            _item(
-              icon: Iconsax.document_download_copy,
-              color: const Color(0xFF0288D1),
-              title: 'Export Audio Debug Logs'.tr,
-              subtitle: 'Share diagnostic audio log file via WhatsApp'.tr,
-              onTap: () async {
-                try {
-                  await AudioDebugLogger.instance.exportLogs();
-                } catch (_) {
-                  CustomSnackBar.showError('Failed to export audio debug logs');
-                }
-              },
-              isLast: true,
-            ),
+            if (AppConstants.showAudioDebugLogsExport)
+              _item(
+                icon: Iconsax.document_download_copy,
+                color: const Color(0xFF0288D1),
+                title: 'Export Audio Debug Logs'.tr,
+                subtitle: 'Share diagnostic audio log file via WhatsApp'.tr,
+                onTap: () async {
+                  try {
+                    await AudioDebugLogger.instance.exportLogs();
+                  } catch (_) {
+                    CustomSnackBar.showError('Failed to export audio debug logs');
+                  }
+                },
+                isLast: true,
+              ),
           ]),
 
           const SizedBox(height: 8),

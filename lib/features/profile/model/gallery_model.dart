@@ -16,6 +16,15 @@ class GalleryImage {
     this.createdAt,
   });
 
+  bool get isApproved {
+    final normalized = status.trim().toLowerCase();
+    return normalized == 'approved' ||
+        normalized == 'active' ||
+        normalized == 'verified';
+  }
+
+  bool get isRejected => status.trim().toLowerCase() == 'rejected';
+
   factory GalleryImage.fromJson(Map<String, dynamic> json) {
     String imagePath = json['image_path']?.toString() ?? '';
 
@@ -35,7 +44,9 @@ class GalleryImage {
               ? json['id']
               : int.tryParse(json['id'].toString()) ?? 0,
       url: imagePath,
-      status: json['status']?.toString() ?? 'pending',
+      status:
+          (json['status'] ?? json['approval_status'])?.toString() ??
+          (json['is_approved'] == true ? 'approved' : 'pending'),
       isVisible: json['is_visible'] == 1 || json['is_visible'] == true,
       createdAt:
           json['created_at'] != null

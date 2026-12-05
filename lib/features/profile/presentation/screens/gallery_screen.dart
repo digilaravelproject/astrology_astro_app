@@ -168,9 +168,7 @@ class GalleryGridView extends StatelessWidget {
       // Filter images based on tabType
       final images =
           tabType == 'live'
-              ? controller.images
-                  .where((img) => img.status.toLowerCase() == 'verified')
-                  .toList()
+              ? controller.images.where((img) => img.isApproved).toList()
               : controller.images.toList();
 
       if (images.isEmpty) {
@@ -210,8 +208,21 @@ class GalleryGridView extends StatelessWidget {
     GalleryController controller,
     GalleryImage item,
   ) {
-    final bool isVerified = item.status == 'verified';
+    final bool isVerified = item.isApproved;
+    final bool isRejected = item.isRejected;
     final bool isEnabled = item.isVisible;
+    final Color statusColor =
+        isVerified
+            ? Colors.green
+            : isRejected
+            ? Colors.red
+            : Colors.orange;
+    final Color statusBgColor =
+        isVerified
+            ? const Color(0xFFF3FFF3)
+            : isRejected
+            ? const Color(0xFFFFF3F3)
+            : const Color(0xFFFFF9F3);
 
     return Container(
       decoration: BoxDecoration(
@@ -251,10 +262,7 @@ class GalleryGridView extends StatelessWidget {
           Container(
             padding: const EdgeInsets.all(8),
             decoration: BoxDecoration(
-              color:
-                  isVerified
-                      ? const Color(0xFFF3FFF3)
-                      : const Color(0xFFFFF9F3),
+              color: statusBgColor,
               borderRadius: const BorderRadius.only(
                 bottomLeft: Radius.circular(12),
                 bottomRight: Radius.circular(12),
@@ -268,16 +276,22 @@ class GalleryGridView extends StatelessWidget {
                     Icon(
                       isVerified
                           ? Icons.check_circle
+                          : isRejected
+                          ? Icons.cancel
                           : Iconsax.info_circle_copy,
-                      color: isVerified ? Colors.green : Colors.orange,
+                      color: statusColor,
                       size: 16,
                     ),
                     const SizedBox(width: 4),
                     AppText(
-                      isVerified ? 'Approved'.tr : 'Pending'.tr,
+                      isVerified
+                          ? 'Approved'.tr
+                          : isRejected
+                          ? 'Rejected'.tr
+                          : 'Pending'.tr,
                       fontSize: 12,
                       fontWeight: FontWeight.w600,
-                      color: isVerified ? Colors.green : Colors.orange,
+                      color: statusColor,
                     ),
                   ],
                 ),

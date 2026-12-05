@@ -4,6 +4,7 @@ import 'package:get/get.dart';
 import 'package:iconsax_flutter/iconsax_flutter.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:astro_astrologer/core/constants/app_constants.dart';
 import 'package:astro_astrologer/core/constants/app_urls.dart';
 import 'package:astro_astrologer/core/theme/app_colors.dart';
 import 'package:astro_astrologer/core/widgets/app_text.dart';
@@ -289,11 +290,12 @@ class ProfileScreen extends StatelessWidget {
           title: 'Share App'.tr,
           onTap: () => _shareApp(),
         ),
-        _buildMenuItem(
-          icon: Iconsax.document_download_copy,
-          title: 'Export Audio Debug Logs'.tr,
-          onTap: _exportAudioDebugLogs,
-        ),
+        if (AppConstants.showAudioDebugLogsExport)
+          _buildMenuItem(
+            icon: Iconsax.document_download_copy,
+            title: 'Export Audio Debug Logs'.tr,
+            onTap: _exportAudioDebugLogs,
+          ),
       ],
     );
   }
