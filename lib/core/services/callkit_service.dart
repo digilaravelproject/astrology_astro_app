@@ -234,23 +234,26 @@ class CallkitService {
               ctrl.incomingOfferSdp = offerFromExtra;
             }
 
-            // Stop any in-app ringtone immediately before navigating
-            SoundVibrationService().stopRingtone();
+            // Stop any in-app ringtone immediately (queued synchronously before background accept steps)
+            final stopRingFuture = SoundVibrationService().stopRingtone();
 
             // Direct instant navigation to CallScreen!
             _navigateDirectlyToCallScreen(ctrl);
 
-            // Execute accept call logic in background without blocking navigation
+            // Execute accept call logic in strict order:
+            // 1. Wait for ringtone player + vibration to stop & release audio focus
+            // 2. End CallKit Telecom notification and wait 150ms for OS audio focus handoff
+            // 3. Accept WebRTC call (which starts microphone FGS BEFORE getUserMedia)
             Future(() async {
-              await SoundVibrationService().stopRingtone();
-              if (sessionId != null) {
-                await CallkitService.endCall(sessionId);
-                await Future.delayed(const Duration(milliseconds: 120));
-              }
-              String finalOfferSdp = (ctrl.incomingOfferSdp != null && ctrl.incomingOfferSdp!.contains('v='))
-                  ? ctrl.incomingOfferSdp!
-                  : '';
               try {
+                await stopRingFuture;
+                if (sessionId != null) {
+                  await CallkitService.endCall(sessionId);
+                  await Future.delayed(const Duration(milliseconds: 150));
+                }
+                String finalOfferSdp = (ctrl.incomingOfferSdp != null && ctrl.incomingOfferSdp!.contains('v='))
+                    ? ctrl.incomingOfferSdp!
+                    : '';
                 if (finalOfferSdp.isEmpty || !finalOfferSdp.contains('v=')) {
                   debugPrint('CallKit: incomingOfferSdp is empty or invalid. Fetching from current session...');
                   final fetchedSdp = await ctrl.fetchOfferSdpFromCurrentSession();
@@ -269,11 +272,14 @@ class CallkitService {
                 }
                 debugPrint('CallKit: Accept result success = $success');
 
-                if (success && ctrl.status.value == CallStatus.ongoing) {
-                  ctrl.session.showOngoingNotification();
+                if (!success) {
+                  resetAcceptedFlags();
+                } else if (ctrl.status.value == CallStatus.ongoing) {
+                  await ctrl.session.showOngoingNotification();
                 }
               } catch (e) {
                 debugPrint('CallKit: Exception during acceptCall: $e');
+                resetAcceptedFlags();
               }
             });
           } else if (payload.startsWith('chat_')) {

@@ -50,6 +50,8 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
   StreamSubscription? _userLeftSubscription;
   StreamSubscription? _viewerCountSubscription;
   Worker? _callStatusWorker;
+  bool _micPausedForCall = false;
+  Future<void> _micHandoverChain = Future<void>.value();
   late int _viewerCount;
 
   Room? _room;
@@ -76,20 +78,35 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
     _isMuted = widget.session.isBroadcasting ? !widget.session.isAudioOn : false;
 
     if (Get.isRegistered<CallController>()) {
-      _callStatusWorker = ever(Get.find<CallController>().status, (status) async {
-        if (mounted) {
+      _callStatusWorker = ever(Get.find<CallController>().status, (status) {
+        _micHandoverChain = _micHandoverChain.then((_) async {
+          if (!mounted) return;
+          final callCtrl = Get.find<CallController>();
           if (status == CallStatus.ongoing) {
+            if (_micPausedForCall) return;
+            _micPausedForCall = true;
+            // Capture publication before removal so backend media status is reported accurately
+            final audioPub =
+                _room?.localParticipant?.audioTrackPublications.isNotEmpty == true
+                    ? _room!.localParticipant!.audioTrackPublications.first
+                    : null;
             // Stop and unpublish LiveKit mic to free hardware for the 1-on-1 Call!
             await _cleanupAudioPublications();
-            await _reportMediaStatus(null, 'off');
+            await _reportMediaStatus(audioPub, 'off');
             if (mounted) {
-              setState(() { _isMuted = true; });
+              setState(() {
+                _isMuted = true;
+              });
             }
-          } else if (status != CallStatus.ongoing && status != CallStatus.ringing && status != CallStatus.waiting) {
-            // Call ended! Safely restart LiveKit mic after audio hardware settles!
+          } else if (status == CallStatus.idle && _micPausedForCall) {
+            // CallSessionController.cleanUp() transitions to idle ONLY after WebRTCService.dispose() finishes.
+            if (callCtrl.webrtcService.hasActiveResources) return;
+            _micPausedForCall = false;
             await _restartLiveMic();
           }
-        }
+        }).catchError((Object e) {
+          debugPrint('[LIVE] Mic handover error: $e');
+        });
       });
     }
 
@@ -554,8 +571,9 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
         _reportMediaStatus(videoPub, 'on');
       }
 
-      // 4. Create local audio track
-      if (micStatus.isGranted) {
+      // 4. Create local audio track (skip if a 1-on-1 WebRTC call currently owns mic hardware)
+      final callOwnsMic = _hasActiveCall();
+      if (micStatus.isGranted && !callOwnsMic) {
         final audioTrack = await LocalAudioTrack.create(
           const AudioCaptureOptions(
             autoGainControl: false,
@@ -574,6 +592,9 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
         if (audioPub != null) {
           _reportMediaStatus(audioPub, 'on');
         }
+      } else if (callOwnsMic) {
+        _micPausedForCall = true;
+        _isMuted = true;
       }
 
       if (mounted) {
@@ -590,18 +611,20 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
       if (_isMuted) {
         await _localAudioTrack?.mute();
       }
-      
-      // Ensure speakerphone is on after everything is setup
-      AudioDebugLogger.instance.cancelPendingSessionCheck();
-      try {
-        await AudioManager.instance.setSpeakerOutputPreferred(true, force: true);
-        AudioDebugLogger.instance.logAsync(
-          'LiveKit',
-          'connected_speaker_preferred',
-          extra: {'sessionId': widget.session.id},
-        );
-      } catch (e) {
-        debugPrint('[LIVE] Error setting speakerphone: $e');
+
+      // Ensure speakerphone is on after everything is setup (unless an active call controls audio routing)
+      if (!callOwnsMic) {
+        AudioDebugLogger.instance.cancelPendingSessionCheck();
+        try {
+          await AudioManager.instance.setSpeakerOutputPreferred(true, force: true);
+          AudioDebugLogger.instance.logAsync(
+            'LiveKit',
+            'connected_speaker_preferred',
+            extra: {'sessionId': widget.session.id},
+          );
+        } catch (e) {
+          debugPrint('[LIVE] Error setting speakerphone: $e');
+        }
       }
       
     } catch (e) {
@@ -674,7 +697,7 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
         debugPrint('[LIVE] Error disconnecting room: $e');
       }
     }
-    if (Platform.isAndroid) {
+    if (Platform.isAndroid && !_hasActiveCall()) {
       await NativeAudioRouter.resetAudioRoute();
       if (hadRoom) {
         AudioDebugLogger.instance.schedulePostSessionCheck(
@@ -759,17 +782,28 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
     }
   }
 
+  bool _hasActiveCall() {
+    if (!Get.isRegistered<CallController>()) return false;
+    final callCtrl = Get.find<CallController>();
+    return callCtrl.status.value == CallStatus.ongoing ||
+        callCtrl.webrtcService.hasActiveResources;
+  }
+
   Future<bool> _restartLiveMic() async {
     if (!mounted || _room == null) return false;
+    if (_hasActiveCall()) {
+      debugPrint('[LIVE] Skipping _restartLiveMic because WebRTC call still holds audio hardware');
+      return false;
+    }
     try {
       debugPrint('[LIVE] Restarting LiveKit microphone...');
       // 1. Wait a moment for any active WebRTC call hardware to fully release
       await Future.delayed(const Duration(milliseconds: 600));
-      if (!mounted || _room == null) return false;
+      if (!mounted || _room == null || _hasActiveCall()) return false;
 
       // 2. Clean up any existing / dead audio publications safely
       await _cleanupAudioPublications();
-      if (!mounted || _room == null) return false;
+      if (!mounted || _room == null || _hasActiveCall()) return false;
 
       // 3. Ensure mic permission
       var micStatus = await Permission.microphone.status;
@@ -808,6 +842,11 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
       }
       if (audioPub != null) {
         await _reportMediaStatus(audioPub, 'on');
+      }
+      if (!_hasActiveCall()) {
+        try {
+          await AudioManager.instance.setSpeakerOutputPreferred(true, force: true);
+        } catch (_) {}
       }
       debugPrint('[LIVE] LiveKit microphone restarted successfully!');
       return true;
@@ -906,7 +945,9 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
     }
     try {
       WakelockPlus.disable();
-      ForegroundTaskService.stopService();
+      if (!_hasActiveCall()) {
+        ForegroundTaskService.stopService();
+      }
     } catch (_) {}
     super.dispose();
   }

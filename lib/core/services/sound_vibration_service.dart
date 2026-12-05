@@ -14,18 +14,42 @@ class SoundVibrationService {
 
   AudioPlayer? _audioPlayer;
   Timer? _loopTimer;
+  Future<void> _soundChain = Future<void>.value();
 
   int _playId = 0;
+  int _vibrationId = 0;
+
+  Future<void> _enqueueSoundOp(Future<void> Function() op) {
+    final next = _soundChain.then((_) => op()).catchError((Object e) {
+      debugPrint('SoundVibrationService queue error: $e');
+    });
+    _soundChain = next;
+    return next;
+  }
+
+  Future<void> _disposeCurrentPlayer() async {
+    _loopTimer?.cancel();
+    _loopTimer = null;
+    final player = _audioPlayer;
+    _audioPlayer = null;
+    if (player == null) return;
+    try {
+      await player.stop();
+    } catch (_) {}
+    try {
+      await player.dispose();
+    } catch (_) {}
+  }
 
   /// Play a sound from assets.
   /// Example: [soundName] = 'incoming_ring' (resolves to 'audio/incoming_ring.mp3')
-  Future<void> playSound(String soundName, {bool loop = false}) async {
-    try {
-      await stopSound();
-      
-      _playId++;
-      final int currentPlayId = _playId;
-      
+  Future<void> playSound(String soundName, {bool loop = false}) {
+    final int currentPlayId = ++_playId;
+    return _enqueueSoundOp(() async {
+      if (_playId != currentPlayId) return;
+      await _disposeCurrentPlayer();
+      if (_playId != currentPlayId) return;
+
       final player = AudioPlayer();
       _audioPlayer = player;
 
@@ -35,31 +59,46 @@ class SoundVibrationService {
       }
 
       final audioContext = await _buildRingtoneAudioContext();
-      if (_playId != currentPlayId || _audioPlayer != player) {
-        await player.dispose();
+      if (_playId != currentPlayId || !identical(_audioPlayer, player)) {
+        if (identical(_audioPlayer, player)) _audioPlayer = null;
+        try {
+          await player.dispose();
+        } catch (_) {}
         return;
       }
 
       await player.play(AssetSource(assetPath), ctx: audioContext);
 
-      if (_playId != currentPlayId || _audioPlayer != player) {
-        // stopSound() was called while we were waiting for native play to start
-        await player.stop();
-        await player.dispose();
+      if (_playId != currentPlayId || !identical(_audioPlayer, player)) {
+        if (identical(_audioPlayer, player)) _audioPlayer = null;
+        try {
+          await player.stop();
+        } catch (_) {}
+        try {
+          await player.dispose();
+        } catch (_) {}
         return;
       }
 
       if (loop) {
-        await _audioPlayer?.setReleaseMode(ReleaseMode.loop);
-        
+        await player.setReleaseMode(ReleaseMode.loop);
+
         // Manual fallback loop timer for devices where ReleaseMode.loop fails or is suspended
         _loopTimer = Timer.periodic(const Duration(seconds: 4), (timer) async {
-          if (_audioPlayer != null && _audioPlayer!.state != PlayerState.playing) {
-             await _audioPlayer?.resume();
+          if (_playId != currentPlayId ||
+              !_isRinging ||
+              !identical(_audioPlayer, player)) {
+            timer.cancel();
+            return;
+          }
+          if (player.state != PlayerState.playing) {
+            try {
+              await player.resume();
+            } catch (_) {}
           }
         });
       } else {
-        await _audioPlayer?.setReleaseMode(ReleaseMode.release);
+        await player.setReleaseMode(ReleaseMode.release);
       }
 
       debugPrint(
@@ -70,32 +109,23 @@ class SoundVibrationService {
         'playSound',
         extra: {'asset': assetPath, 'loop': loop},
       );
-    } catch (e) {
-      debugPrint('SoundVibrationService error playing sound: $e');
-    }
+    });
   }
 
-  bool _isStopping = false;
-
-  /// Stop the playing sound.
-  Future<void> stopSound() async {
-    if (_isStopping || _audioPlayer == null) return;
-    _isStopping = true;
-    try {
-      _loopTimer?.cancel();
-      _loopTimer = null;
-      
-      final player = _audioPlayer;
-      _audioPlayer = null; // null first to prevent re-entry
-      await player?.stop();
-      await player?.dispose();
-      debugPrint('SoundVibrationService: Sound stopped');
-      AudioDebugLogger.instance.logAsync('SoundVibration', 'stopSound');
-    } catch (e) {
-      debugPrint('SoundVibrationService error stopping sound: $e');
-    } finally {
-      _isStopping = false;
-    }
+  /// Stop the playing sound. Serialized so callers awaiting stopSound() wait
+  /// until the native AudioPlayer is completely stopped and released.
+  Future<void> stopSound() {
+    _playId++;
+    _loopTimer?.cancel();
+    _loopTimer = null;
+    return _enqueueSoundOp(() async {
+      final hadPlayer = _audioPlayer != null;
+      await _disposeCurrentPlayer();
+      if (hadPlayer) {
+        debugPrint('SoundVibrationService: Sound stopped');
+        AudioDebugLogger.instance.logAsync('SoundVibration', 'stopSound');
+      }
+    });
   }
 
   Timer? _vibrationTimer;
@@ -105,19 +135,28 @@ class SoundVibrationService {
     List<int> pattern = const [500, 1000, 500, 1000],
     int repeat = 0,
   }) async {
+    final int currentVibrationId = ++_vibrationId;
     try {
       if (await Vibration.hasVibrator() ?? false) {
-        await stopVibration(); // Stop any existing loop first
-        
+        if (_vibrationId != currentVibrationId) return;
+        _vibrationTimer?.cancel();
+        _vibrationTimer = null;
+        await Vibration.cancel();
+        if (_vibrationId != currentVibrationId) return;
+
         // Initial vibration
         await Vibration.vibrate(pattern: pattern, repeat: repeat);
         debugPrint('SoundVibrationService: Vibration started');
-        
+
         // Explicitly loop vibration just in case `repeat: 0` is not fully supported on some devices
-        if (repeat == 0) {
-           _vibrationTimer = Timer.periodic(const Duration(seconds: 4), (timer) async {
-             await Vibration.vibrate(pattern: pattern, repeat: repeat);
-           });
+        if (repeat == 0 && _vibrationId == currentVibrationId) {
+          _vibrationTimer = Timer.periodic(const Duration(seconds: 4), (timer) async {
+            if (_vibrationId != currentVibrationId || !_isRinging) {
+              timer.cancel();
+              return;
+            }
+            await Vibration.vibrate(pattern: pattern, repeat: repeat);
+          });
         }
       }
     } catch (e) {
@@ -127,6 +166,7 @@ class SoundVibrationService {
 
   /// Stop device vibration.
   Future<void> stopVibration() async {
+    _vibrationId++;
     try {
       _vibrationTimer?.cancel();
       _vibrationTimer = null;
@@ -197,7 +237,9 @@ class SoundVibrationService {
   /// Helper to stop both sound and vibration
   Future<void> stopRingtone() async {
     _isRinging = false;
-    await stopSound();
-    await stopVibration();
+    await Future.wait([
+      stopSound(),
+      stopVibration(),
+    ]);
   }
 }

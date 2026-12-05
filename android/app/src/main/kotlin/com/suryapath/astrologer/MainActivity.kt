@@ -14,9 +14,11 @@ import android.os.Looper
 import android.os.PowerManager
 import android.util.Log
 import android.view.KeyEvent
+import androidx.annotation.RequiresApi
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.util.concurrent.Executor
 import kotlin.math.roundToInt
 
 class MainActivity : FlutterActivity() {
@@ -31,12 +33,21 @@ class MainActivity : FlutterActivity() {
     private var hasAppliedInitialVolume = false
     private var audioMethodChannel: MethodChannel? = null
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val mainExecutor = Executor { command -> mainHandler.post(command) }
     private var pendingResetRunnable: Runnable? = null
+    private var pendingRouteVerifyRunnable: Runnable? = null
+    private var resetVerifyAttempt = 0
+    private var commDeviceListener: Any? = null
+    private var lastConfirmedCommDevice: String? = null
+    private var lastRouteDebug: String = "none"
     private var startupResetStatus: String = "not_checked"
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         volumeControlStream = AudioManager.USE_DEFAULT_STREAM_TYPE
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            registerCommDeviceListener()
+        }
         resetAudioIfIdle()
     }
 
@@ -70,7 +81,8 @@ class MainActivity : FlutterActivity() {
             when (call.method) {
                 "setSpeakerphoneOn" -> {
                     val enable = call.argument<Boolean>("enable") ?: false
-                    val res = setSpeakerphone(audioManager, enable)
+                    val force = call.argument<Boolean>("force") ?: false
+                    val res = setSpeakerphone(audioManager, enable, force)
                     result.success(res)
                 }
                 "setCallVolume" -> {
@@ -192,9 +204,83 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    @RequiresApi(Build.VERSION_CODES.S)
+    private fun registerCommDeviceListener() {
+        if (commDeviceListener != null) return
+        try {
+            val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val listener = AudioManager.OnCommunicationDeviceChangedListener { device ->
+                val desc = device?.let { "${deviceTypeName(it.type)}(${it.type}):${it.productName}" }
+                lastConfirmedCommDevice = desc ?: "null"
+                Log.d("AudioRouter", "onCommunicationDeviceChanged -> $lastConfirmedCommDevice (active=$isCallAudioActive)")
+
+                // If Android HAL re-asserts speakerphone after call teardown when idle, clear it cleanly
+                if (!isCallAudioActive && audioFocusRequest == null &&
+                    device?.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER &&
+                    !hasActiveCommStreams(audioManager)
+                ) {
+                    Log.w("AudioRouter", "Unexpected SPEAKER communicationDevice while idle; re-applying reset")
+                    applyResetCommands(audioManager)
+                }
+            }
+            audioManager.addOnCommunicationDeviceChangedListener(mainExecutor, listener)
+            commDeviceListener = listener
+        } catch (e: Exception) {
+            Log.w("AudioRouter", "Could not register OnCommunicationDeviceChangedListener: ${e.message}")
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.S)
+    private fun unregisterCommDeviceListener() {
+        val listener = commDeviceListener as? AudioManager.OnCommunicationDeviceChangedListener ?: return
+        try {
+            val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            audioManager.removeOnCommunicationDeviceChangedListener(listener)
+        } catch (e: Exception) {
+            Log.w("AudioRouter", "Could not unregister OnCommunicationDeviceChangedListener: ${e.message}")
+        } finally {
+            commDeviceListener = null
+        }
+    }
+
+    private fun hasActiveCommPlayback(audioManager: AudioManager): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                audioManager.activePlaybackConfigurations.any {
+                    it.audioAttributes.usage == AudioAttributes.USAGE_VOICE_COMMUNICATION ||
+                        it.audioAttributes.usage == AudioAttributes.USAGE_VOICE_COMMUNICATION_SIGNALLING
+                }
+            } catch (_: Exception) {
+                false
+            }
+        } else {
+            false
+        }
+    }
+
+    private fun hasActiveCommStreams(audioManager: AudioManager): Boolean {
+        val hasCommPlayback = hasActiveCommPlayback(audioManager)
+        val hasRecordings = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            try {
+                audioManager.activeRecordingConfigurations.isNotEmpty()
+            } catch (_: Exception) {
+                false
+            }
+        } else {
+            false
+        }
+        return hasCommPlayback || hasRecordings
+    }
+
+    private fun cancelPendingRouteVerify() {
+        pendingRouteVerifyRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingRouteVerifyRunnable = null
+    }
+
     private fun cancelPendingReset() {
         pendingResetRunnable?.let { mainHandler.removeCallbacks(it) }
         pendingResetRunnable = null
+        resetVerifyAttempt = 0
     }
 
     private fun resetAudioIfIdle() {
@@ -232,12 +318,58 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun setSpeakerphone(audioManager: AudioManager, enable: Boolean): Boolean {
+    private fun findPreferredNonSpeakerDevice(devices: List<AudioDeviceInfo>): AudioDeviceInfo? {
+        return devices.firstOrNull {
+            it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                it.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+        } ?: devices.firstOrNull {
+            it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
+        }
+    }
+
+    private fun isCurrentRouteMatching(audioManager: AudioManager, enable: Boolean): Boolean {
+        if (!isCallAudioActive || audioFocusRequest == null) return false
+        if (currentSpeakerTarget != enable) return false
+        if (audioManager.mode != AudioManager.MODE_IN_COMMUNICATION) return false
+        if (volumeControlStream != AudioManager.STREAM_VOICE_CALL) return false
+
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val currentComm = audioManager.communicationDevice
+            if (enable) {
+                currentComm?.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+            } else {
+                val devices = audioManager.availableCommunicationDevices
+                val target = findPreferredNonSpeakerDevice(devices)
+                if (target != null) {
+                    currentComm?.id == target.id
+                } else {
+                    currentComm?.type != AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                }
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            audioManager.isSpeakerphoneOn == enable
+        }
+    }
+
+    private fun setSpeakerphone(audioManager: AudioManager, enable: Boolean, force: Boolean = false): Boolean {
         return try {
             cancelPendingReset()
+            cancelPendingRouteVerify()
+            if (!force && isCurrentRouteMatching(audioManager, enable)) {
+                Log.d("AudioRouter", "setSpeakerphone($enable) skipped (already routed)")
+                return true
+            }
+
             if (!isCallAudioActive || audioFocusRequest == null) {
                 acquireCallResources(audioManager)
                 isCallAudioActive = true
+            }
+            if (audioManager.isMicrophoneMute) {
+                audioManager.isMicrophoneMute = false
             }
             if (volumeControlStream != AudioManager.STREAM_VOICE_CALL) {
                 volumeControlStream = AudioManager.STREAM_VOICE_CALL
@@ -249,56 +381,86 @@ class MainActivity : FlutterActivity() {
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val devices = audioManager.availableCommunicationDevices
+                val availDesc = devices.joinToString(",") { deviceTypeName(it.type) }
                 val currentComm = audioManager.communicationDevice
                 if (enable) {
                     val speakerDevice = devices.firstOrNull {
                         it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
                     }
                     if (speakerDevice != null) {
-                        if (currentComm?.id != speakerDevice.id) {
+                        if (force || currentComm?.id != speakerDevice.id) {
                             routed = audioManager.setCommunicationDevice(speakerDevice)
+                            if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.S_V2) {
+                                @Suppress("DEPRECATION")
+                                audioManager.isSpeakerphoneOn = true
+                            }
                             Log.d("AudioRouter", "setCommunicationDevice(SPEAKER) -> $routed")
                         }
+                        lastRouteDebug = "spk=true routed=$routed avail=[$availDesc]"
                     } else {
                         Log.w("AudioRouter", "No TYPE_BUILTIN_SPEAKER in availableCommunicationDevices")
+                        lastRouteDebug = "spk=true missing_speaker avail=[$availDesc]"
+                        routed = false
                     }
                 } else {
-                    // When speaker is OFF, prioritize wired or Bluetooth headset if connected; otherwise clearCommunicationDevice for clean platform default earpiece
-                    val preferred = devices.firstOrNull {
-                        it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
-                        it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
-                        it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
-                        it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
-                    }
-                    if (preferred != null) {
-                        if (currentComm?.id != preferred.id) {
-                            routed = audioManager.setCommunicationDevice(preferred)
-                            Log.d("AudioRouter", "setCommunicationDevice(${preferred.type}) -> $routed")
-                        }
-                    } else {
-                        if (currentComm != null) {
-                            audioManager.clearCommunicationDevice()
-                            Log.d("AudioRouter", "Cleared communicationDevice for platform default earpiece")
-                        }
-                        if (audioManager.communicationDevice?.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
-                            val earpiece = devices.firstOrNull {
-                                it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
-                            }
-                            if (earpiece != null) {
-                                routed = audioManager.setCommunicationDevice(earpiece)
-                                Log.d("AudioRouter", "Fallback setCommunicationDevice(EARPIECE) -> $routed")
-                            }
-                        }
+                    // On Android 12/12L (API 31-32), clear legacy speakerphone route client as well so HAL releases SPEAKER(2)
+                    if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.S_V2) {
                         @Suppress("DEPRECATION")
                         audioManager.isSpeakerphoneOn = false
                     }
+                    val targetDevice = findPreferredNonSpeakerDevice(devices)
+                    if (targetDevice != null) {
+                        if (currentComm?.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
+                            try {
+                                audioManager.clearCommunicationDevice()
+                            } catch (_: Exception) {}
+                        }
+                        if (force || currentComm?.id != targetDevice.id) {
+                            routed = audioManager.setCommunicationDevice(targetDevice)
+                            Log.d("AudioRouter", "setCommunicationDevice(${deviceTypeName(targetDevice.type)}) -> $routed")
+                        }
+                        lastRouteDebug = "spk=false target=${deviceTypeName(targetDevice.type)} routed=$routed avail=[$availDesc]"
+                    } else {
+                        if (currentComm != null) {
+                            audioManager.clearCommunicationDevice()
+                            Log.d("AudioRouter", "Cleared communicationDevice (no earpiece/headset listed)")
+                        }
+                        lastRouteDebug = "spk=false cleared_no_target avail=[$availDesc]"
+                    }
+
+                    // Async HAL verification on API 31+: if SPEAKER stays latched, re-apply non-speaker route once
+                    val verifyRouteRunnable = Runnable {
+                        try {
+                            if (isCallAudioActive && currentSpeakerTarget == false &&
+                                audioManager.communicationDevice?.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                            ) {
+                                if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.S_V2) {
+                                    @Suppress("DEPRECATION")
+                                    audioManager.isSpeakerphoneOn = false
+                                }
+                                val retryTarget = findPreferredNonSpeakerDevice(audioManager.availableCommunicationDevices)
+                                val retryOk = if (retryTarget != null) {
+                                    audioManager.setCommunicationDevice(retryTarget)
+                                } else {
+                                    audioManager.clearCommunicationDevice()
+                                    true
+                                }
+                                lastRouteDebug = "$lastRouteDebug;retry=$retryOk"
+                                Log.w("AudioRouter", "Post-route verify: SPEAKER still latched, retry -> $retryOk")
+                            }
+                        } catch (_: Exception) {}
+                    }
+                    pendingRouteVerifyRunnable = verifyRouteRunnable
+                    mainHandler.postDelayed(verifyRouteRunnable, 150L)
                 }
             } else {
-                if (currentSpeakerTarget != enable) {
+                @Suppress("DEPRECATION")
+                if (force || currentSpeakerTarget != enable || audioManager.isSpeakerphoneOn != enable) {
                     @Suppress("DEPRECATION")
                     audioManager.isSpeakerphoneOn = enable
                     Log.d("AudioRouter", "Legacy audioManager.isSpeakerphoneOn = $enable")
                 }
+                lastRouteDebug = "legacy=$enable"
             }
             currentSpeakerTarget = enable
 
@@ -332,39 +494,61 @@ class MainActivity : FlutterActivity() {
                 audioManager.clearCommunicationDevice()
             } catch (_: Exception) {}
         }
+        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.S_V2) {
+            try {
+                @Suppress("DEPRECATION")
+                audioManager.isSpeakerphoneOn = false
+            } catch (_: Exception) {}
+        }
         try {
             @Suppress("DEPRECATION")
             audioManager.stopBluetoothSco()
             @Suppress("DEPRECATION")
             audioManager.isBluetoothScoOn = false
-            @Suppress("DEPRECATION")
-            audioManager.isSpeakerphoneOn = false
         } catch (_: Exception) {}
         audioManager.mode = AudioManager.MODE_NORMAL
         volumeControlStream = AudioManager.USE_DEFAULT_STREAM_TYPE
     }
 
+    private fun scheduleResetVerify(audioManager: AudioManager) {
+        val delaysMs = longArrayOf(250L, 700L, 1500L)
+        if (resetVerifyAttempt >= delaysMs.size) return
+        val delay = delaysMs[resetVerifyAttempt]
+        val attemptNumber = resetVerifyAttempt + 1
+        resetVerifyAttempt++
+
+        val verifyRunnable = Runnable {
+            try {
+                if (isCallAudioActive || audioFocusRequest != null) return@Runnable
+                val stillStuck = audioManager.mode != AudioManager.MODE_NORMAL || isSpeakerOn(audioManager)
+                if (stillStuck) {
+                    // Only defer if an active voice playback stream is still tearing down; never skip reset due to external recordings
+                    if (hasActiveCommPlayback(audioManager) && attemptNumber == 1) {
+                        Log.d("AudioRouter", "Post-reset verify #$attemptNumber waiting: comm playback still tearing down")
+                    } else {
+                        Log.d("AudioRouter", "Post-reset verify #$attemptNumber re-applying MODE_NORMAL (mode=${audioManager.mode}, spk=${isSpeakerOn(audioManager)})")
+                        applyResetCommands(audioManager)
+                    }
+                    scheduleResetVerify(audioManager)
+                } else {
+                    Log.d("AudioRouter", "Post-reset verify #$attemptNumber confirmed MODE_NORMAL")
+                }
+            } catch (_: Exception) {}
+        }
+        pendingResetRunnable = verifyRunnable
+        mainHandler.postDelayed(verifyRunnable, delay)
+    }
+
     private fun resetAudio(audioManager: AudioManager) {
         try {
             cancelPendingReset()
+            cancelPendingRouteVerify()
             isCallAudioActive = false
             currentSpeakerTarget = null
             hasAppliedInitialVolume = false
             releaseCallResources(audioManager)
             applyResetCommands(audioManager)
-
-            val verifyRunnable = Runnable {
-                try {
-                    if (!isCallAudioActive && audioFocusRequest == null) {
-                        if (audioManager.mode != AudioManager.MODE_NORMAL || isSpeakerOn(audioManager)) {
-                            Log.d("AudioRouter", "Post-reset verify re-applying MODE_NORMAL (mode=${audioManager.mode}, spk=${isSpeakerOn(audioManager)})")
-                            applyResetCommands(audioManager)
-                        }
-                    }
-                } catch (_: Exception) {}
-            }
-            pendingResetRunnable = verifyRunnable
-            mainHandler.postDelayed(verifyRunnable, 350L)
+            scheduleResetVerify(audioManager)
             Log.d("AudioRouter", "resetAudio completed")
         } catch (e: Exception) {
             Log.e("AudioRouter", "Error resetting audio: ${e.message}", e)
@@ -374,13 +558,7 @@ class MainActivity : FlutterActivity() {
     private fun isSpeakerOn(audioManager: AudioManager): Boolean {
         return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                val comm = audioManager.communicationDevice
-                if (comm != null) {
-                    comm.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
-                } else {
-                    @Suppress("DEPRECATION")
-                    audioManager.isSpeakerphoneOn
-                }
+                audioManager.communicationDevice?.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
             } else {
                 @Suppress("DEPRECATION")
                 audioManager.isSpeakerphoneOn
@@ -468,7 +646,12 @@ class MainActivity : FlutterActivity() {
                         } else {
                             "na"
                         }
-                        "src=${cfg.clientAudioSource}(sid=${cfg.clientAudioSessionId},dev=$devType)"
+                        val silenced = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            ",sil=${cfg.isClientSilenced}"
+                        } else {
+                            ""
+                        }
+                        "src=${cfg.clientAudioSource}(sid=${cfg.clientAudioSessionId},dev=$devType$silenced)"
                     }
                 } catch (_: Exception) {
                     emptyList()
@@ -498,7 +681,7 @@ class MainActivity : FlutterActivity() {
                 "activePlaybackCount" to activePlayCount,
                 "activeCommPlaybackCount" to activeCommPlayCount,
                 "activeRecordings" to activeRecSummary,
-                "startupReset" to startupResetStatus,
+                "startupReset" to "$startupResetStatus|route=$lastRouteDebug",
                 "sdkInt" to Build.VERSION.SDK_INT
             )
         } catch (e: Exception) {
@@ -539,6 +722,9 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            unregisterCommDeviceListener()
+        }
         try {
             val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
             resetAudio(audioManager)

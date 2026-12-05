@@ -520,50 +520,67 @@ class CallSessionController extends GetxController with WidgetsBindingObserver {
       return;
     }
     _isCleaningUp = true;
-    try {
-      AudioDebugLogger.instance.logAsync(
-        'CallSession',
-        'cleanUp',
-        extra: {'sessionId': sessionId, 'status': status.value.name},
-      );
-      CallkitService.resetAcceptedFlags();
-      final sid = sessionId;
-      if (sid != null && sid > 0) {
-        SharedPrefs.setBool('session_ended_$sid', true);
-        LocalNotificationService.cancelOngoingCallNotification(sid);
-        SharedPrefs.remove('active_call_started_at_$sid');
-        CallkitService.endCall(sid.toString());
-      }
-      stopRingtone();
-      callTimer?.cancel();
-      _globalTimerSub?.cancel();
-      _globalTimerSub = null;
-      callTimer = null;
-      ringingTimer?.cancel();
-      ringingTimer = null;
-      durationSeconds.value = 0;
-      ForegroundTaskService.stopService();
-      FloatingCallBubble.dismiss();
-      _orchestrator.webrtcService.dispose();
-      status.value = CallStatus.idle;
-      _orchestrator.isMuted.value = false;
-      _orchestrator.isSpeakerOn.value = false;
-      sessionId = null;
-      isAcceptedLocally = false;
-      consumerId = null;
-      consumerName = null;
-      consumerImage = null;
-      incomingOfferSdp = null;
-      isPackageCall = false;
-      subSessionId = null;
-      isChatAlsoActive = false;
-      activeChatSessionId = null;
-      isLiveCall = false;
-      if (isCallScreenVisible) isCallScreenVisible = false;
-      callStartedAt = null;
-    } finally {
-      _isCleaningUp = false;
+    final sid = sessionId;
+    final statusName = status.value.name;
+
+    AudioDebugLogger.instance.logAsync(
+      'CallSession',
+      'cleanUp',
+      extra: {'sessionId': sid, 'status': statusName},
+    );
+    CallkitService.resetAcceptedFlags();
+    if (sid != null && sid > 0) {
+      SharedPrefs.setBool('session_ended_$sid', true);
+      LocalNotificationService.cancelOngoingCallNotification(sid);
+      SharedPrefs.remove('active_call_started_at_$sid');
+      CallkitService.endCall(sid.toString());
     }
+    callTimer?.cancel();
+    _globalTimerSub?.cancel();
+    _globalTimerSub = null;
+    callTimer = null;
+    ringingTimer?.cancel();
+    ringingTimer = null;
+    durationSeconds.value = 0;
+    FloatingCallBubble.dismiss();
+
+    // Clear session identifiers immediately so no late WebSocket/UI events re-bind
+    _orchestrator.isMuted.value = false;
+    _orchestrator.isSpeakerOn.value = false;
+    sessionId = null;
+    isAcceptedLocally = false;
+    consumerId = null;
+    consumerName = null;
+    consumerImage = null;
+    incomingOfferSdp = null;
+    isPackageCall = false;
+    subSessionId = null;
+    isChatAlsoActive = false;
+    activeChatSessionId = null;
+    isLiveCall = false;
+    if (isCallScreenVisible) isCallScreenVisible = false;
+    callStartedAt = null;
+
+    // Ordered async hardware teardown: stop ringtone -> dispose WebRTC (releases src=7 mic & resets route) -> stop FGS -> mark idle
+    unawaited(() async {
+      try {
+        await stopRingtone();
+        await _orchestrator.webrtcService.dispose();
+        await ForegroundTaskService.stopService();
+      } catch (e) {
+        Logger.e('CallSessionController: Error during async cleanUp -> $e');
+      } finally {
+        final startedNewSession = sessionId != null ||
+            isAcceptedLocally ||
+            CallkitService.isHandlingAcceptedCall ||
+            status.value == CallStatus.ringing ||
+            status.value == CallStatus.dialing;
+        if (!startedNewSession) {
+          status.value = CallStatus.idle;
+        }
+        _isCleaningUp = false;
+      }
+    }());
   }
 
   @override
@@ -594,8 +611,13 @@ class CallSessionController extends GetxController with WidgetsBindingObserver {
         );
       }
     } else if (state == AppLifecycleState.resumed) {
+      if (CallkitService.isHandlingAcceptedCall || _orchestrator.webrtc.isAccepting) {
+        return;
+      }
       TokenManager.getToken().then((token) {
-        if (token.isNotEmpty) {
+        if (token.isNotEmpty &&
+            !CallkitService.isHandlingAcceptedCall &&
+            !_orchestrator.webrtc.isAccepting) {
           _orchestrator.checkPendingCall();
         }
       });

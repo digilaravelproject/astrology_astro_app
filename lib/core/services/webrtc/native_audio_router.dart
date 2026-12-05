@@ -10,15 +10,18 @@ class NativeAudioRouter {
 
   /// Routes audio output to loudspeaker when [enable] is true,
   /// or back to earpiece / headset when false.
-  static Future<bool> setSpeakerphoneOn(bool enable) async {
+  static Future<bool> setSpeakerphoneOn(bool enable, {bool force = false}) async {
     if (!Platform.isAndroid) return false;
     try {
-      final res = await _channel.invokeMethod<bool>('setSpeakerphoneOn', {'enable': enable});
-      debugPrint('[NativeAudioRouter] setSpeakerphoneOn($enable) -> $res');
+      final res = await _channel.invokeMethod<bool>(
+        'setSpeakerphoneOn',
+        {'enable': enable, 'force': force},
+      );
+      debugPrint('[NativeAudioRouter] setSpeakerphoneOn($enable, force=$force) -> $res');
       AudioDebugLogger.instance.logAsync(
         'NativeAudioRouter',
         'setSpeakerphoneOn',
-        extra: {'enable': enable, 'result': res},
+        extra: {'enable': enable, 'force': force, 'result': res},
       );
       return res ?? false;
     } catch (e) {

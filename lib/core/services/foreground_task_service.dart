@@ -109,6 +109,15 @@ class CallForegroundTaskHandler extends TaskHandler {
 
 class ForegroundTaskService {
   static final RxInt globalElapsedSeconds = 0.obs;
+  static Future<void> _fgsChain = Future<void>.value();
+
+  static Future<void> _enqueueFgs(Future<void> Function() op) {
+    final next = _fgsChain.then((_) => op()).catchError((Object e) {
+      debugPrint('ForegroundTaskService queue error: $e');
+    });
+    _fgsChain = next;
+    return next;
+  }
 
   static Future<void> init() async {
     FlutterForegroundTask.addTaskDataCallback(_onReceiveTaskData);
@@ -165,89 +174,91 @@ class ForegroundTaskService {
     required String title,
     required String type, // 'Chat', 'Call', or 'Live'
     DateTime? startedAt,
-  }) async {
+  }) {
     // Only WebRTC audio calls and LiveKit broadcasting sessions require an OS-level ForegroundService for microphone/audio routing.
     // Chat sessions must NOT start a ForegroundService because Android 14+ restricts background FGS and crashes.
     if (type != 'Call' && type != 'Live') {
-      return;
+      return Future<void>.value();
     }
 
-    try {
+    return _enqueueFgs(() async {
       try {
-        await requestPermissions();
-      } catch (e) {
-        debugPrint('ForegroundTaskService: Failed to request permissions: $e');
-      }
+        try {
+          await requestPermissions();
+        } catch (e) {
+          debugPrint('ForegroundTaskService: Failed to request permissions: $e');
+        }
 
-      // Default to now if not provided
-      final startTimeMillis =
-          (startedAt ?? DateTime.now()).millisecondsSinceEpoch;
+        // Default to now if not provided
+        final startTimeMillis =
+            (startedAt ?? DateTime.now()).millisecondsSinceEpoch;
 
-      await FlutterForegroundTask.saveData(
-        key: 'startedAt',
-        value: startTimeMillis,
-      );
-      await FlutterForegroundTask.saveData(key: 'sessionType', value: type);
-      await FlutterForegroundTask.saveData(key: 'title', value: title);
+        await FlutterForegroundTask.saveData(
+          key: 'startedAt',
+          value: startTimeMillis,
+        );
+        await FlutterForegroundTask.saveData(key: 'sessionType', value: type);
+        await FlutterForegroundTask.saveData(key: 'title', value: title);
 
-      final List<ForegroundServiceTypes> serviceTypes = (type == 'Call' || type == 'Live')
-          ? [
-              ForegroundServiceTypes.microphone,
-              ForegroundServiceTypes.mediaPlayback,
-            ]
-          : [
-              ForegroundServiceTypes.dataSync,
-            ];
+        final List<ForegroundServiceTypes> serviceTypes = [
+          ForegroundServiceTypes.microphone,
+          ForegroundServiceTypes.mediaPlayback,
+        ];
 
-      try {
-        if (await FlutterForegroundTask.isRunningService) {
-          final currentType = await FlutterForegroundTask.getData<String>(key: 'sessionType');
-          if ((type == 'Call' || type == 'Live') && currentType != null && currentType != type) {
-            await FlutterForegroundTask.stopService();
+        try {
+          if (await FlutterForegroundTask.isRunningService) {
+            final currentType = await FlutterForegroundTask.getData<String>(key: 'sessionType');
+            if (currentType != null && currentType != type) {
+              await FlutterForegroundTask.stopService();
+              await FlutterForegroundTask.startService(
+                serviceTypes: serviceTypes,
+                notificationTitle: title,
+                notificationText: 'Ongoing session • 00:00',
+                callback: startCallback,
+              );
+            } else {
+              FlutterForegroundTask.sendDataToTask({
+                'startedAt': startTimeMillis,
+                'sessionType': type,
+                'title': title,
+              });
+              await FlutterForegroundTask.updateService(
+                notificationTitle: title,
+                notificationText: 'Ongoing session • 00:00',
+              );
+            }
+          } else {
             await FlutterForegroundTask.startService(
               serviceTypes: serviceTypes,
               notificationTitle: title,
               notificationText: 'Ongoing session • 00:00',
               callback: startCallback,
             );
-          } else {
-            FlutterForegroundTask.sendDataToTask({
-              'startedAt': startTimeMillis,
-              'sessionType': type,
-              'title': title,
-            });
-            FlutterForegroundTask.updateService(
-              notificationTitle: title,
-              notificationText: 'Ongoing session • 00:00',
-            );
           }
-        } else {
-          await FlutterForegroundTask.startService(
-            serviceTypes: serviceTypes,
-            notificationTitle: title,
-            notificationText: 'Ongoing session • 00:00',
-            callback: startCallback,
-          );
+        } catch (e) {
+          debugPrint('ForegroundTaskService startService failed: $e');
         }
       } catch (e) {
-        debugPrint('ForegroundTaskService startService failed: $e');
+        debugPrint("ForegroundTaskService exception: $e");
       }
-    } catch (e) {
-      debugPrint("ForegroundTaskService exception: $e");
-    }
+    });
   }
 
   static void listenTaskData(Function(dynamic) callback) {
     FlutterForegroundTask.addTaskDataCallback(callback);
   }
 
-  static Future<void> stopService() async {
-    try {
-      globalElapsedSeconds.value = 0;
-      await FlutterForegroundTask.stopService();
-    } catch (e) {
-      Logger.d("ForegroundTaskService stopService failed: $e");
-    }
+  static Future<void> stopService() {
+    return _enqueueFgs(() async {
+      try {
+        globalElapsedSeconds.value = 0;
+        if (await FlutterForegroundTask.isRunningService) {
+          await FlutterForegroundTask.stopService();
+        }
+      } catch (e) {
+        Logger.d("ForegroundTaskService stopService failed: $e");
+      }
+    });
   }
 
   static void launchApp() {
