@@ -1,7 +1,9 @@
 package com.suryapath.astrologer
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
@@ -318,13 +320,21 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun hasBluetoothConnectPermission(): Boolean {
+        return Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+            checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+    }
+
     private fun findPreferredNonSpeakerDevice(devices: List<AudioDeviceInfo>): AudioDeviceInfo? {
+        val allowBluetooth = hasBluetoothConnectPermission()
         return devices.firstOrNull {
             it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
                 it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
                 it.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
-                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
-                it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+                (allowBluetooth && (
+                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                        it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+                    ))
         } ?: devices.firstOrNull {
             it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
         }
@@ -416,7 +426,16 @@ class MainActivity : FlutterActivity() {
                             } catch (_: Exception) {}
                         }
                         if (force || currentComm?.id != targetDevice.id) {
-                            routed = audioManager.setCommunicationDevice(targetDevice)
+                            routed = try {
+                                audioManager.setCommunicationDevice(targetDevice)
+                            } catch (secEx: SecurityException) {
+                                Log.w("AudioRouter", "Bluetooth/device permission denied, falling back: ${secEx.message}")
+                                val earpiece = devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
+                                if (earpiece != null) audioManager.setCommunicationDevice(earpiece) else {
+                                    audioManager.clearCommunicationDevice()
+                                    false
+                                }
+                            }
                             Log.d("AudioRouter", "setCommunicationDevice(${deviceTypeName(targetDevice.type)}) -> $routed")
                         }
                         lastRouteDebug = "spk=false target=${deviceTypeName(targetDevice.type)} routed=$routed avail=[$availDesc]"
@@ -440,7 +459,13 @@ class MainActivity : FlutterActivity() {
                                 }
                                 val retryTarget = findPreferredNonSpeakerDevice(audioManager.availableCommunicationDevices)
                                 val retryOk = if (retryTarget != null) {
-                                    audioManager.setCommunicationDevice(retryTarget)
+                                    try {
+                                        audioManager.setCommunicationDevice(retryTarget)
+                                    } catch (secEx: SecurityException) {
+                                        Log.w("AudioRouter", "Post-route retry BT permission denied: ${secEx.message}")
+                                        audioManager.clearCommunicationDevice()
+                                        false
+                                    }
                                 } else {
                                     audioManager.clearCommunicationDevice()
                                     true
@@ -500,12 +525,15 @@ class MainActivity : FlutterActivity() {
                 audioManager.isSpeakerphoneOn = false
             } catch (_: Exception) {}
         }
-        try {
-            @Suppress("DEPRECATION")
-            audioManager.stopBluetoothSco()
-            @Suppress("DEPRECATION")
-            audioManager.isBluetoothScoOn = false
-        } catch (_: Exception) {}
+        if (hasBluetoothConnectPermission()) {
+            try {
+                @Suppress("DEPRECATION")
+                audioManager.stopBluetoothSco()
+                @Suppress("DEPRECATION")
+                audioManager.isBluetoothScoOn = false
+            } catch (_: SecurityException) {
+            } catch (_: Exception) {}
+        }
         audioManager.mode = AudioManager.MODE_NORMAL
         volumeControlStream = AudioManager.USE_DEFAULT_STREAM_TYPE
     }

@@ -7,6 +7,8 @@ import 'package:astro_astrologer/core/utils/logger.dart';
 import 'package:astro_astrologer/core/utils/custom_snackbar.dart';
 import 'package:astro_astrologer/core/services/callkit_service.dart';
 import 'package:astro_astrologer/core/services/local_notification_service.dart';
+import 'package:astro_astrologer/core/services/permissions/app_permission_service.dart';
+import 'package:astro_astrologer/features/live/presentation/controllers/live_controller.dart';
 import 'package:astro_astrologer/core/enums/session_status_enums.dart';
 import 'package:astro_astrologer/features/chat/presentation/pages/chat_screen.dart';
 import 'call_controller.dart';
@@ -33,6 +35,13 @@ class CallWebRTCController extends GetxController {
     }
     isAccepting = true;
     try {
+      final hasMicPermission =
+          await AppPermissionService.ensureMicrophonePermission();
+      if (!hasMicPermission) {
+        _orchestrator.session.cleanUp();
+        return false;
+      }
+
       _orchestrator.session.isSummaryShown = false;
       await _orchestrator.session.stopRingtone();
       if (!CallkitService.isHandlingAcceptedCall) {
@@ -68,9 +77,11 @@ class CallWebRTCController extends GetxController {
       // so Android allows microphone access even if the app is in the background.
       await _orchestrator.session.showOngoingNotification();
 
-      // Give LiveRoomScreen time to stop the LiveKit mic hardware ONLY if live call.
-      // Normal incoming calls connect immediately without any delay.
-      if (_orchestrator.session.isLiveCall) {
+      // Give LiveRoomScreen time to stop the LiveKit mic hardware when live call
+      // or when a live room is currently open. Normal idle incoming calls connect immediately.
+      final bool isLiveRoomOpen = Get.isRegistered<LiveController>() &&
+          Get.find<LiveController>().isRoomOpen;
+      if (_orchestrator.session.isLiveCall || isLiveRoomOpen) {
         await Future.delayed(const Duration(milliseconds: 800));
       }
 
@@ -133,6 +144,27 @@ class CallWebRTCController extends GetxController {
     } catch (e) {
       Logger.e('CallWebRTCController: Exception in acceptCall -> $e');
       _orchestrator.session.cleanUp();
+      CustomSnackBar.showError(
+        'Could not start call audio. Please check microphone permission and try again.',
+      );
+      if (Get.overlayContext != null || Get.context != null) {
+        showDialog<void>(
+          context: Get.overlayContext ?? Get.context!,
+          builder: (dialogContext) => AlertDialog(
+            title: Text('Call Audio Error'.tr),
+            content: Text(
+              'Could not start call audio. Please check microphone permission and try again.'
+                  .tr,
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(),
+                child: Text('OK'.tr),
+              ),
+            ],
+          ),
+        );
+      }
       return false;
     } finally {
       isAccepting = false;
@@ -392,16 +424,26 @@ class CallWebRTCController extends GetxController {
             if (_orchestrator.webrtcService.peerConnection == null &&
                 !isAccepting &&
                 !_orchestrator.webrtcService.isStreamInitializing) {
-              final offerSdp = session['offer']?.toString() ?? session['offer_sdp']?.toString() ?? session['consumer_sdp']?.toString();
-              if (offerSdp != null && offerSdp.isNotEmpty) {
-                await _orchestrator.webrtcService.acceptOffer(_orchestrator.sessionId!, offerSdp);
-                _orchestrator.webrtcService.toggleSpeaker(_orchestrator.isSpeakerOn.value);
+              final hasMic = await AppPermissionService.isMicrophoneGranted();
+              if (!hasMic) {
+                Logger.w('CallWebRTCController: Mic permission missing during active call resume.');
+                if (_orchestrator.isCallScreenVisible) {
+                  await AppPermissionService.ensureMicrophonePermission();
+                }
               } else {
-                try {
-                  final newOffer = await _orchestrator.webrtcService.createOffer(_orchestrator.sessionId!);
-                  await _apiClient.post(AppUrls.acceptCall(_orchestrator.sessionId!), data: {'answer': newOffer.sdp}, handleError: false, showErrorScreen: false);
+                final offerSdp = session['offer']?.toString() ?? session['offer_sdp']?.toString() ?? session['consumer_sdp']?.toString();
+                if (offerSdp != null && offerSdp.isNotEmpty) {
+                  await _orchestrator.webrtcService.acceptOffer(_orchestrator.sessionId!, offerSdp);
                   _orchestrator.webrtcService.toggleSpeaker(_orchestrator.isSpeakerOn.value);
-                } catch (e) {}
+                } else {
+                  try {
+                    final newOffer = await _orchestrator.webrtcService.createOffer(_orchestrator.sessionId!);
+                    await _apiClient.post(AppUrls.acceptCall(_orchestrator.sessionId!), data: {'answer': newOffer.sdp}, handleError: false, showErrorScreen: false);
+                    _orchestrator.webrtcService.toggleSpeaker(_orchestrator.isSpeakerOn.value);
+                  } catch (e) {
+                    Logger.e('CallWebRTCController: Failed to renegotiate active call session -> $e');
+                  }
+                }
               }
             }
 

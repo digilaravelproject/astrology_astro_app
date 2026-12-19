@@ -13,7 +13,6 @@ import 'package:astro_astrologer/features/live/presentation/controllers/live_con
 import 'package:astro_astrologer/features/notification/notice_screen.dart';
 import 'package:astro_astrologer/features/orders/presentation/pages/orders_screen.dart';
 
-import 'package:permission_handler/permission_handler.dart';
 import 'package:astro_astrologer/features/call/presentation/controllers/call_controller.dart';
 import 'package:astro_astrologer/features/chat/presentation/widgets/floating_chat_bubble.dart';
 import 'package:astro_astrologer/features/call/presentation/widgets/floating_call_bubble.dart';
@@ -34,7 +33,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
   @override
   void initState() {
     super.initState();
-    _requestPermissions();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       controller.checkCurrentActiveSession();
       if (Get.isRegistered<CallController>()) {
@@ -58,7 +56,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
         debugPrint('[DashboardScreen] launchDetails: ${launchDetails?.didNotificationLaunchApp}, payload: ${launchDetails?.notificationResponse?.payload}');
         if (launchDetails != null && launchDetails.didNotificationLaunchApp) {
           final payload = launchDetails.notificationResponse?.payload;
-          if (payload != null && payload.isNotEmpty) {
+          if (payload != null &&
+              payload.trim().startsWith('{') &&
+              payload.trim().endsWith('}')) {
             final Map<String, dynamic> data = jsonDecode(payload);
             FCMNotificationService.pendingNotificationData = data;
             debugPrint('[DashboardScreen] Extracted local notification launch payload: $data');
@@ -107,10 +107,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     }
   }
 
-  Future<void> _requestPermissions() async {
-    // Request microphone permission on launch
-    await Permission.microphone.request();
-  }
+  // Microphone permission is requested strictly on PermissionScreen and before calls/live.
 
   final List<Widget> _screens = [
     const HomeScreen(),

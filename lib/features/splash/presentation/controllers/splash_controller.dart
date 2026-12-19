@@ -1,4 +1,3 @@
-import 'package:permission_handler/permission_handler.dart';
 import 'dart:async';
 import 'package:get/get.dart';
 import 'package:astro_astrologer/core/services/storage/shared_prefs.dart';
@@ -10,6 +9,7 @@ import 'package:astro_astrologer/features/splash/data/datasources/splash_service
 import 'package:astro_astrologer/core/services/websocket/websocket_service.dart';
 import 'package:astro_astrologer/core/services/fcm_notification_service.dart';
 import 'package:astro_astrologer/core/services/cold_start_detector.dart';
+import 'package:astro_astrologer/core/services/permissions/app_permission_service.dart';
 import 'package:astro_astrologer/core/bindings/initial_bindings.dart';
 import 'package:astro_astrologer/features/call/presentation/controllers/call_controller.dart';
 import 'package:astro_astrologer/core/enums/session_status_enums.dart';
@@ -54,6 +54,17 @@ class SplashController extends GetxController {
           FlutterCallkitIncoming.endAllCalls();
           ColdStartDetector.currentIntent = null;
         } else {
+          final bool requiresMic = intent.type == ColdStartType.call;
+          final bool hasRequiredPerm = requiresMic
+              ? await AppPermissionService.isMicrophoneGranted()
+              : await AppPermissionService.areStartupPermissionsGranted();
+
+          if (!hasRequiredPerm) {
+            print('[SPLASH] Cold-start intent (${intent.type}) deferred — required permissions missing. Preserving intent for PermissionScreen.');
+            Get.offAllNamed(RouteHelper.getPermissionRoute());
+            return;
+          }
+
           print('[SPLASH] Cold-start communication intent detected: ${intent.type} (sessionId=${intent.sessionId}). Executing ZERO-LAG fast path.');
           ColdStartDetector.currentIntent = null; // consume
 
@@ -98,11 +109,10 @@ class SplashController extends GetxController {
         await Future.delayed(const Duration(seconds: 2));
       }
 
-      bool cameraGranted = await Permission.camera.isGranted;
-      bool micGranted = await Permission.microphone.isGranted;
-      bool notifGranted = await Permission.notification.isGranted;
+      final bool startupPermsGranted =
+          await AppPermissionService.areStartupPermissionsGranted();
 
-      if (cameraGranted && micGranted && notifGranted) {
+      if (startupPermsGranted) {
         if (isReady) {
           print(
             '[SPLASH] isLoggedIn: $isLoggedIn, hasUserData: ${userData != null && userData.isNotEmpty}',
@@ -138,13 +148,27 @@ class SplashController extends GetxController {
             // any ongoing chat session via server API (more reliable than SharedPrefs)
             Get.offAllNamed(RouteHelper.getDashboardRoute());
             Future.delayed(const Duration(milliseconds: 500), () {
+               final String activeRoute = Get.currentRoute.toLowerCase();
+               if (activeRoute.contains('call') ||
+                   activeRoute.contains('chat') ||
+                   CallkitService.isHandlingAcceptedCall ||
+                   CallkitService.isHandlingAcceptedChat) {
+                 return;
+               }
                // Check if there's a pending chat assistance notification
                final Map<String, dynamic>? data = FCMNotificationService.pendingNotificationData;
                if (data != null) {
                  final type = data['type']?.toString();
-                 if (type == 'assistance_chat' || type == 'chat_assistance') {
+                 final notificationType = data['notification_type']?.toString();
+                 if (type == 'assistance_chat' ||
+                     type == 'chat_assistance' ||
+                     notificationType == 'assistance_chat') {
                     FCMNotificationService.pendingNotificationData = null;
-                    final String rawSessionId = data['session_id']?.toString() ?? data['chat_session_id']?.toString() ?? data['id']?.toString() ?? '';
+                    final String rawSessionId = data['session_id']?.toString() ??
+                        data['chat_session_id']?.toString() ??
+                        data['chat_assistance_session_id']?.toString() ??
+                        data['id']?.toString() ??
+                        '';
                     final int? sId = int.tryParse(rawSessionId);
                     if (sId != null && sId > 0) {
                       final userName = data['user_name']?.toString() ?? data['sender_name']?.toString() ?? 'User';
@@ -174,7 +198,8 @@ class SplashController extends GetxController {
       final isLoggedIn = SharedPrefs.getBool(AppConstants.isLoggedIn) ?? false;
       final userData = SharedPrefs.getString(AppConstants.userData);
       if (isLoggedIn && userData != null && userData.isNotEmpty) {
-        Get.offAllNamed(RouteHelper.getDashboardRoute());
+        // Fail closed: route to PermissionScreen instead of bypassing straight to Dashboard
+        Get.offAllNamed(RouteHelper.getPermissionRoute());
       } else {
         Get.offAllNamed(RouteHelper.getLoginRoute());
       }
@@ -223,14 +248,10 @@ class SplashController extends GetxController {
               finalOfferSdp = fetchedSdp;
             }
           }
-          bool success = false;
           if (finalOfferSdp.isNotEmpty) {
-            success = await ctrl.acceptCall(finalOfferSdp);
+            await ctrl.acceptCall(finalOfferSdp);
           } else {
-            success = await ctrl.acceptCallDirect();
-          }
-          if (success && ctrl.status.value == CallStatus.ongoing) {
-            ctrl.session.showOngoingNotification();
+            await ctrl.acceptCallDirect();
           }
         } catch (e) {
           print('[SPLASH] Cold start call accept error: $e');

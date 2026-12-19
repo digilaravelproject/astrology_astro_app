@@ -23,6 +23,8 @@ import 'package:astro_astrologer/core/services/websocket/websocket_service.dart'
 import 'package:astro_astrologer/routes/app_routes.dart';
 import 'package:astro_astrologer/features/chat/presentation/pages/assistance_chat_room_screen.dart';
 import 'package:astro_astrologer/core/services/fcm_notification_service.dart';
+import 'package:astro_astrologer/core/enums/session_status_enums.dart';
+import 'package:astro_astrologer/core/services/permissions/app_permission_service.dart';
 
 @pragma('vm:entry-point')
 void notificationTapBackground(NotificationResponse notificationResponse) {
@@ -41,7 +43,7 @@ class LocalNotificationService {
       FlutterLocalNotificationsPlugin();
 
   static Future<void> initialize({
-    bool requestPermission = true,
+    bool requestPermission = false,
     bool initializeCallkit = false,
   }) async {
     const AndroidInitializationSettings initializationSettingsAndroid =
@@ -353,14 +355,19 @@ class LocalNotificationService {
         final callController = Get.find<CallController>();
         final currentStatus = callController.status.value;
 
-        if (currentStatus == 'completed' ||
-            currentStatus == 'ended' ||
-            currentStatus == 'cancelled' ||
-            currentStatus == 'idle') {
-          debugPrint('[LocalNotificationService] Stale call tapped, cancelling...');
-        } else if (currentStatus == 'ongoing') {
-          Get.toNamed(AppRoutes.callScreen);
-        } else if (currentStatus == 'ringing') {
+        if (currentStatus == CallStatus.completed ||
+            currentStatus == CallStatus.cancelled ||
+            currentStatus == CallStatus.rejected ||
+            currentStatus == CallStatus.missed ||
+            currentStatus == CallStatus.timeout ||
+            currentStatus == CallStatus.failed ||
+            currentStatus == CallStatus.idle) {
+          debugPrint('[LocalNotificationService] Stale call tapped ($currentStatus), skipping...');
+        } else if (currentStatus == CallStatus.ongoing) {
+          AppPermissionService.ensureMicrophonePermission().then((allowed) {
+            if (allowed) Get.toNamed(AppRoutes.callScreen);
+          });
+        } else if (currentStatus == CallStatus.ringing) {
           // If they tap a notification while ringing, trigger CallKit
           final String name = (callController.consumerName != null && callController.consumerName!.isNotEmpty) ? callController.consumerName! : 'User';
           final String userAvatar = (callController.consumerImage != null && callController.consumerImage!.isNotEmpty && callController.consumerImage != 'null') ? callController.consumerImage! : 'assets/images/app_logo.png';
@@ -380,14 +387,11 @@ class LocalNotificationService {
         final int? sessionId = int.tryParse(sessionIdStr);
         
         if (isAnswer && sessionId != null) {
-          Get.toNamed(AppRoutes.callScreen);
+          AppPermissionService.ensureMicrophonePermission().then((allowed) {
+            if (allowed) Get.toNamed(AppRoutes.callScreen);
+          });
         } else {
-          try {
-            final callController = Get.find<CallController>();
-            callController.checkPendingCall();
-          } catch (e) {
-            debugPrint('[LocalNotificationService] CallController not registered: $e');
-          }
+          debugPrint('[LocalNotificationService] CallController not registered yet for call tap.');
         }
       }
     } else if (payload.startsWith('live_')) {

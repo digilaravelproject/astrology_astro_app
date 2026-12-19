@@ -1,7 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:get/get.dart';
 import 'package:intl/intl.dart';
-import 'package:permission_handler/permission_handler.dart';
+import 'package:astro_astrologer/core/services/permissions/app_permission_service.dart';
 import 'package:astro_astrologer/core/utils/custom_snackbar.dart';
 import 'package:astro_astrologer/core/services/network/api_checker.dart';
 import 'package:astro_astrologer/features/live/domain/usecases/live_usecases.dart';
@@ -32,48 +32,30 @@ class LiveBroadcastController extends GetxController {
 
   LiveSessionController get _sessionCtrl => Get.find<LiveSessionController>();
 
-  /// Pre-check and request camera & microphone permissions before starting any broadcast
+  /// Pre-check and request camera & microphone permissions before starting any broadcast.
+  /// Fails closed (`false`) if permissions are denied or an error occurs.
   Future<bool> _ensureMediaPermissions() async {
     try {
-      var cameraStatus = await Permission.camera.status;
-      var micStatus = await Permission.microphone.status;
+      final preCamGranted = await AppPermissionService.isCameraGranted();
+      final preMicGranted = await AppPermissionService.isMicrophoneGranted();
 
-      if (!cameraStatus.isGranted || !micStatus.isGranted) {
-        final statuses = await [
-          Permission.camera,
-          Permission.microphone,
-        ].request();
+      final result = await AppPermissionService.ensureCameraAndMicPermissions(
+        requireMic: true,
+        cameraMessage: 'Please allow camera permission to go live',
+        micMessage: 'Please allow microphone permission to go live',
+      );
+      if (!result.allGranted) {
+        return false;
+      }
 
-        cameraStatus = statuses[Permission.camera] ?? await Permission.camera.status;
-        micStatus = statuses[Permission.microphone] ?? await Permission.microphone.status;
-
-        if (!cameraStatus.isGranted) {
-          if (cameraStatus.isPermanentlyDenied) {
-            CustomSnackBar.showError('Camera permission is permanently denied. Please enable it in Settings.'.tr);
-            await openAppSettings();
-          } else {
-            CustomSnackBar.showError('Camera permission is required to go live'.tr);
-          }
-          return false;
-        }
-
-        if (!micStatus.isGranted) {
-          if (micStatus.isPermanentlyDenied) {
-            CustomSnackBar.showError('Microphone permission is required to go live. Please enable it in Settings.'.tr);
-            await openAppSettings();
-          } else {
-            CustomSnackBar.showError('Microphone permission is required to go live'.tr);
-          }
-          return false;
-        }
-
+      if (!preCamGranted || !preMicGranted) {
         // Brief delay so OS hardware states settle before initializing WebRTC/LiveKit
         await Future.delayed(const Duration(milliseconds: 400));
       }
       return true;
     } catch (e) {
       debugPrint('[LIVE] Permission check error: $e');
-      return true;
+      return false;
     }
   }
 

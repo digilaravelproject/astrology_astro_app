@@ -6,7 +6,7 @@ import 'package:get/get.dart' hide navigator;
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:astro_astrologer/core/services/webrtc/native_audio_router.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
-import 'package:permission_handler/permission_handler.dart';
+import 'package:astro_astrologer/core/services/permissions/app_permission_service.dart';
 import 'package:livekit_client/livekit_client.dart';
 import 'package:astro_astrologer/core/theme/app_colors.dart';
 import 'package:astro_astrologer/core/widgets/app_text.dart';
@@ -33,7 +33,8 @@ class LiveRoomScreen extends StatefulWidget {
   State<LiveRoomScreen> createState() => _LiveRoomScreenState();
 }
 
-class _LiveRoomScreenState extends State<LiveRoomScreen> {
+class _LiveRoomScreenState extends State<LiveRoomScreen>
+    with WidgetsBindingObserver {
   late LiveController _controller;
   bool _isCameraOn = true;
   bool _isMuted = false;
@@ -60,16 +61,15 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
   bool _isLiveKitConnected = false;
   int _cameraInitRetryCount = 0;
   static const int _maxCameraRetries = 3;
+  bool _awaitingPermissionRetry = false;
+  String? _permissionErrorMessage;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     try {
       WakelockPlus.enable();
-      ForegroundTaskService.startActiveSessionNotification(
-        title: 'Astrologer Live Broadcasting',
-        type: 'Live',
-      );
     } catch (_) {}
     _controller = Get.find<LiveController>();
     _controller.showLiveBubbleAndNotification(widget.session);
@@ -241,6 +241,20 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _initCamera();
     });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed &&
+        mounted &&
+        !_isConnectingLiveKit &&
+        _awaitingPermissionRetry &&
+        !_hasActiveCall() &&
+        !_isLiveKitConnected) {
+      _awaitingPermissionRetry = false;
+      _cameraInitRetryCount = 0;
+      _initCamera();
+    }
   }
 
   Future<void> _subscribeToLiveChannel() async {
@@ -458,6 +472,7 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
   Future<void> _initCamera() async {
     if (_isConnectingLiveKit) return;
     _isConnectingLiveKit = true;
+    bool willRetry = false;
 
     try {
       if (_room != null) {
@@ -470,30 +485,40 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
         _room = null;
       }
 
-      var cameraStatus = await Permission.camera.status;
-      var micStatus = await Permission.microphone.status;
-      bool wasRequestedJustNow = false;
+      final preCamGranted = await AppPermissionService.isCameraGranted();
+      final preMicGranted = await AppPermissionService.isMicrophoneGranted();
+      final permResult = await AppPermissionService.ensureCameraAndMicPermissions(
+        requireMic: true,
+        cameraMessage: 'Please allow camera permission to go live',
+        micMessage: 'Please allow microphone permission to go live',
+        context: mounted ? context : null,
+      );
 
-      if (!cameraStatus.isGranted || !micStatus.isGranted) {
-        final statuses = await [
-          Permission.camera,
-          Permission.microphone,
-        ].request();
-        cameraStatus = statuses[Permission.camera] ?? await Permission.camera.status;
-        micStatus = statuses[Permission.microphone] ?? await Permission.microphone.status;
-        wasRequestedJustNow = true;
-      }
-
-      if (!cameraStatus.isGranted) {
-        debugPrint('[LIVE] Camera permission not granted');
-        CustomSnackBar.showError('Camera permission is required to go live');
+      if (!permResult.allGranted) {
+        _awaitingPermissionRetry = true;
+        _permissionErrorMessage = !permResult.cameraGranted
+            ? 'Please allow camera permission to go live'
+            : 'Please allow microphone permission to go live';
+        debugPrint(
+          '[LIVE] Required live permissions missing (cam=${permResult.cameraGranted}, mic=${permResult.micGranted}, permDenied=${permResult.hasAnyPermanentlyDenied})',
+        );
         return;
       }
+
+      _awaitingPermissionRetry = false;
+      _permissionErrorMessage = null;
+      final bool wasRequestedJustNow = !preCamGranted || !preMicGranted;
 
       // Hardware needs a slight delay to initialize after permission dialog is dismissed
       if (wasRequestedJustNow) {
         await Future.delayed(const Duration(milliseconds: 800));
       }
+
+      // Start foreground service ONLY after camera + mic permissions are confirmed
+      await ForegroundTaskService.startActiveSessionNotification(
+        title: 'Astrologer Live Broadcasting',
+        type: 'Live',
+      );
 
       // 1. Get LiveKit credentials from backend
       final broadcastData = await _controller.startBroadcast(widget.session.id);
@@ -573,7 +598,7 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
 
       // 4. Create local audio track (skip if a 1-on-1 WebRTC call currently owns mic hardware)
       final callOwnsMic = _hasActiveCall();
-      if (micStatus.isGranted && !callOwnsMic) {
+      if (permResult.micGranted && !callOwnsMic) {
         final audioTrack = await LocalAudioTrack.create(
           const AudioCaptureOptions(
             autoGainControl: false,
@@ -629,7 +654,7 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
       
     } catch (e) {
       debugPrint('[LIVE] Error connecting to LiveKit / publishing: $e');
-      _disconnectLiveKit();
+      await _disconnectLiveKit();
 
       // Auto-retry up to _maxCameraRetries times with backoff
       if (_cameraInitRetryCount < _maxCameraRetries) {
@@ -638,6 +663,7 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
         debugPrint('[LIVE] Retrying camera init (attempt $_cameraInitRetryCount) after ${delay.inMilliseconds}ms');
         await Future.delayed(delay);
         if (mounted) {
+          willRetry = true;
           _isConnectingLiveKit = false; // Allow re-entry
           _initCamera();
           return;
@@ -650,14 +676,14 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
         }
       }
     } finally {
-      if (_cameraInitRetryCount >= _maxCameraRetries || _isLiveKitConnected) {
+      if (!willRetry) {
         _isConnectingLiveKit = false;
         if (mounted) setState(() {});
       }
     }
   }
 
-  void _disconnectLiveKit({bool updateState = true}) async {
+  Future<void> _disconnectLiveKit({bool updateState = true}) async {
     final hadRoom = _room != null;
     AudioDebugLogger.instance.logAsync(
       'LiveKit',
@@ -805,15 +831,14 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
       await _cleanupAudioPublications();
       if (!mounted || _room == null || _hasActiveCall()) return false;
 
-      // 3. Ensure mic permission
-      var micStatus = await Permission.microphone.status;
-      if (!micStatus.isGranted) {
-        final res = await Permission.microphone.request();
-        if (!res.isGranted) {
-          debugPrint('[LIVE] Mic permission denied');
-          if (mounted) CustomSnackBar.showError('Microphone permission required');
-          return false;
-        }
+      // 3. Ensure mic permission (handles soft deny + permanentlyDenied cleanly)
+      final hasMic = await AppPermissionService.ensureMicrophonePermission(
+        message: 'Please allow microphone permission to go live',
+        context: mounted ? context : null,
+      );
+      if (!hasMic) {
+        debugPrint('[LIVE] Mic permission denied during _restartLiveMic');
+        return false;
       }
 
       // 4. Create fresh LocalAudioTrack
@@ -924,6 +949,7 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _callStatusWorker?.dispose();
     _simulatedCommentTimer?.cancel();
     _commentsSubscription?.cancel();
@@ -936,7 +962,7 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
     _controller.currentActiveSession.value = null;
     _controller.stopBroadcast(widget.session.id);
     _controller.stopLiveBubbleAndNotification(widget.session.id);
-    _disconnectLiveKit(updateState: false);
+    unawaited(_disconnectLiveKit(updateState: false));
     try {
       final ws = Get.find<WebSocketService>();
       ws.unsubscribeFromChannel('presence-live-session.${widget.session.id}');
@@ -985,7 +1011,7 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
                                 _isCameraOn
                                     ? (_isConnectingLiveKit
                                         ? 'Initializing camera...'
-                                        : 'Camera failed to start')
+                                        : (_permissionErrorMessage ?? 'Camera failed to start'))
                                     : 'Camera is Stopped',
                                 color: Colors.white70,
                                 fontSize: 15,
@@ -1024,7 +1050,9 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
                                           ),
                                           const SizedBox(width: 8),
                                           AppText(
-                                            'Retry Camera',
+                                            _permissionErrorMessage != null
+                                                ? 'Allow Permission'
+                                                : 'Retry Camera',
                                             color: Colors.white,
                                             fontSize: 14,
                                             fontWeight: FontWeight.w600,

@@ -274,8 +274,6 @@ class CallkitService {
 
                 if (!success) {
                   resetAcceptedFlags();
-                } else if (ctrl.status.value == CallStatus.ongoing) {
-                  await ctrl.session.showOngoingNotification();
                 }
               } catch (e) {
                 debugPrint('CallKit: Exception during acceptCall: $e');

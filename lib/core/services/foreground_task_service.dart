@@ -1,6 +1,8 @@
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:get/get.dart';
 import 'package:flutter/foundation.dart';
+import 'dart:async';
+import 'package:astro_astrologer/core/services/permissions/app_permission_service.dart';
 import 'package:astro_astrologer/core/utils/logger.dart';
 import 'dart:io';
 
@@ -111,12 +113,18 @@ class ForegroundTaskService {
   static final RxInt globalElapsedSeconds = 0.obs;
   static Future<void> _fgsChain = Future<void>.value();
 
-  static Future<void> _enqueueFgs(Future<void> Function() op) {
-    final next = _fgsChain.then((_) => op()).catchError((Object e) {
-      debugPrint('ForegroundTaskService queue error: $e');
+  static Future<T> _enqueueFgs<T>(Future<T> Function() op) {
+    final completer = Completer<T>();
+    _fgsChain = _fgsChain.then((_) async {
+      try {
+        final result = await op();
+        if (!completer.isCompleted) completer.complete(result);
+      } catch (e, st) {
+        debugPrint('ForegroundTaskService queue error: $e');
+        if (!completer.isCompleted) completer.completeError(e, st);
+      }
     });
-    _fgsChain = next;
-    return next;
+    return completer.future;
   }
 
   static Future<void> init() async {
@@ -169,19 +177,20 @@ class ForegroundTaskService {
     }
   }
 
-  /// Start a unified, persistent, and silent notification with a live timer
-  static Future<void> startActiveSessionNotification({
+  /// Start a unified, persistent, and silent notification with a live timer.
+  /// Returns `true` if started/updated successfully, `false` on error.
+  static Future<bool> startActiveSessionNotification({
     required String title,
     required String type, // 'Chat', 'Call', or 'Live'
     DateTime? startedAt,
   }) {
-    // Only WebRTC audio calls and LiveKit broadcasting sessions require an OS-level ForegroundService for microphone/audio routing.
+    // Only WebRTC audio calls and LiveKit broadcasting sessions require an OS-level ForegroundService.
     // Chat sessions must NOT start a ForegroundService because Android 14+ restricts background FGS and crashes.
     if (type != 'Call' && type != 'Live') {
-      return Future<void>.value();
+      return Future<bool>.value(false);
     }
 
-    return _enqueueFgs(() async {
+    return _enqueueFgs<bool>(() async {
       try {
         try {
           await requestPermissions();
@@ -200,10 +209,20 @@ class ForegroundTaskService {
         await FlutterForegroundTask.saveData(key: 'sessionType', value: type);
         await FlutterForegroundTask.saveData(key: 'title', value: title);
 
-        final List<ForegroundServiceTypes> serviceTypes = [
-          ForegroundServiceTypes.microphone,
-          ForegroundServiceTypes.mediaPlayback,
-        ];
+        final List<ForegroundServiceTypes> serviceTypes = [];
+        if (type == 'Live') {
+          final hasCamera = await AppPermissionService.isCameraGranted();
+          final hasMic = await AppPermissionService.isMicrophoneGranted();
+          if (hasCamera) serviceTypes.add(ForegroundServiceTypes.camera);
+          if (hasMic) serviceTypes.add(ForegroundServiceTypes.microphone);
+          if (serviceTypes.isEmpty) {
+            serviceTypes.add(ForegroundServiceTypes.mediaPlayback);
+          }
+        } else {
+          final hasMic = await AppPermissionService.isMicrophoneGranted();
+          if (hasMic) serviceTypes.add(ForegroundServiceTypes.microphone);
+          serviceTypes.add(ForegroundServiceTypes.mediaPlayback);
+        }
 
         try {
           if (await FlutterForegroundTask.isRunningService) {
@@ -235,11 +254,14 @@ class ForegroundTaskService {
               callback: startCallback,
             );
           }
+          return true;
         } catch (e) {
-          debugPrint('ForegroundTaskService startService failed: $e');
+          Logger.e('ForegroundTaskService startService failed (type=$type, serviceTypes=$serviceTypes): $e');
+          return false;
         }
       } catch (e) {
-        debugPrint("ForegroundTaskService exception: $e");
+        Logger.e('ForegroundTaskService exception (type=$type): $e');
+        return false;
       }
     });
   }

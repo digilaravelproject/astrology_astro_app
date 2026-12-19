@@ -8,6 +8,9 @@ import 'package:astro_astrologer/core/services/storage/shared_prefs.dart';
 import 'package:astro_astrologer/core/constants/app_constants.dart';
 import 'package:astro_astrologer/core/services/websocket/websocket_service.dart';
 import 'package:astro_astrologer/core/services/fcm_notification_service.dart';
+import 'package:astro_astrologer/core/services/callkit_service.dart';
+import 'package:astro_astrologer/core/services/cold_start_detector.dart';
+import 'package:astro_astrologer/core/services/permissions/app_permission_service.dart';
 
 class PermissionScreen extends StatefulWidget {
   const PermissionScreen({super.key});
@@ -47,28 +50,27 @@ class _PermissionScreenState extends State<PermissionScreen>
     isCameraGranted = await Permission.camera.isGranted;
     isMicrophoneGranted = await Permission.microphone.isGranted;
     isNotificationGranted = await Permission.notification.isGranted;
-    isSystemAlertWindowGranted = GetPlatform.isIOS ? true : await Permission.systemAlertWindow.isGranted;
+    isSystemAlertWindowGranted = GetPlatform.isIOS
+        ? true
+        : await AppPermissionService.isOverlayPermissionGranted();
     if (mounted) {
       setState(() {});
     }
-    
-    if (_allPermissionsGranted) {
+
+    if (_requiredPermissionsGranted && isSystemAlertWindowGranted) {
       _navigateToNext();
     }
   }
 
-  bool get _allPermissionsGranted {
-    return isCameraGranted && 
-           isMicrophoneGranted && 
-           isNotificationGranted && 
-           isSystemAlertWindowGranted;
+  bool get _requiredPermissionsGranted {
+    return isCameraGranted && isMicrophoneGranted && isNotificationGranted;
   }
 
   void _navigateToNext() {
     final isLoggedIn = SharedPrefs.getBool(AppConstants.isLoggedIn) ?? false;
     final userData = SharedPrefs.getString(AppConstants.userData);
-    
-    // Set flag so we don't show this screen again on every startup
+
+    // Keep flag updated for legacy/telemetry checks
     SharedPrefs.setBool(AppConstants.hasSeenPermission, true);
 
     debugPrint(
@@ -77,57 +79,76 @@ class _PermissionScreenState extends State<PermissionScreen>
 
     try {
       if (isLoggedIn && userData != null && userData.isNotEmpty) {
-        if (Get.isRegistered<WebSocketService>()) {
-          Get.find<WebSocketService>().connect();
+        try {
+          if (Get.isRegistered<WebSocketService>()) {
+            Get.find<WebSocketService>().connect();
+          } else {
+            Get.put(WebSocketService()).connect();
+          }
+        } catch (e) {
+          debugPrint('[PERMISSION_SCREEN] WebSocketService connect error: $e');
         }
         FCMNotificationService.registerDeviceToken(null);
-        Get.offAllNamed(RouteHelper.getDashboardRoute());
+
+        // Preserve any active call/chat accepted via CallKit while returning from Settings
+        final String currentRoute = Get.currentRoute.toLowerCase();
+        final bool isCallOrChatActive = currentRoute.contains('call') ||
+            currentRoute.contains('chat') ||
+            CallkitService.isHandlingAcceptedCall ||
+            CallkitService.isHandlingAcceptedChat;
+        if (isCallOrChatActive) {
+          debugPrint('[PERMISSION_SCREEN] Active call/chat detected ($currentRoute). Preserving stack.');
+          return;
+        }
+
+        if (ColdStartDetector.currentIntent != null &&
+            ColdStartDetector.currentIntent!.type != ColdStartType.none) {
+          Get.offAllNamed(RouteHelper.getSplashRoute());
+        } else {
+          Get.offAllNamed(RouteHelper.getDashboardRoute());
+        }
       } else {
         Get.offAllNamed(RouteHelper.getLoginRoute());
       }
     } catch (e, s) {
       debugPrint('[PERMISSION_SCREEN] Error in _navigateToNext: $e\n$s');
-      // Fallback redirection to avoid screen stuck
       Get.offAllNamed(RouteHelper.getLoginRoute());
     }
   }
 
   Future<void> _requestPermissions() async {
-    List<Permission> permissions = [
+    final List<Permission> permissions = [
       Permission.camera,
       Permission.microphone,
       Permission.notification,
     ];
-    if (!GetPlatform.isIOS) {
-      permissions.add(Permission.systemAlertWindow);
-    }
 
     await permissions.request();
     await _checkPermissions();
 
-    if (!_allPermissionsGranted) {
-      bool cameraPermanentlyDenied =
+    if (!_requiredPermissionsGranted) {
+      final bool cameraPermanentlyDenied =
           await Permission.camera.isPermanentlyDenied;
-      bool micPermanentlyDenied =
+      final bool micPermanentlyDenied =
           await Permission.microphone.isPermanentlyDenied;
-      bool notifPermanentlyDenied =
+      final bool notifPermanentlyDenied =
           await Permission.notification.isPermanentlyDenied;
-      bool alertPermanentlyDenied =
-          GetPlatform.isIOS ? false : await Permission.systemAlertWindow.isPermanentlyDenied;
 
       if (cameraPermanentlyDenied ||
           micPermanentlyDenied ||
           notifPermanentlyDenied ||
-          alertPermanentlyDenied) {
+          (!isNotificationGranted && GetPlatform.isAndroid)) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
-              content: Text('Some permissions are permanently denied. Please enable them in settings.'.tr,
+              content: Text(
+                'Some required permissions are disabled. Please enable them in settings.'
+                    .tr,
               ),
               action: SnackBarAction(
                 label: 'Settings'.tr,
                 onPressed: () {
-                  openAppSettings();
+                  AppPermissionService.openSettings();
                 },
               ),
             ),
@@ -135,6 +156,11 @@ class _PermissionScreenState extends State<PermissionScreen>
         }
       }
     }
+  }
+
+  Future<void> _requestOverlayPermission() async {
+    await AppPermissionService.requestOverlayPermission();
+    await _checkPermissions();
   }
 
   @override
@@ -188,15 +214,57 @@ class _PermissionScreenState extends State<PermissionScreen>
               ),
               if (!GetPlatform.isIOS) ...[
                 const SizedBox(height: 20),
-                _buildPermissionItem(
-                  icon: Icons.filter_none,
-                  title: 'Display over other apps'.tr,
-                  description: 'Required to show incoming calls when app is closed.',
-                  isGranted: isSystemAlertWindowGranted,
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: Colors.grey.shade50,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: Colors.grey.shade200),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      _buildPermissionItem(
+                        icon: Icons.filter_none,
+                        title: '${'Display over other apps'.tr} (${'Optional'.tr})',
+                        description: 'Recommended to show incoming calls when app is closed.',
+                        isGranted: isSystemAlertWindowGranted,
+                      ),
+                      if (!isSystemAlertWindowGranted) ...[
+                        const SizedBox(height: 12),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.end,
+                          children: [
+                            TextButton(
+                              onPressed: _requestOverlayPermission,
+                              child: AppText(
+                                'Enable Overlay'.tr,
+                                color: AppColors.primaryColor,
+                                fontWeight: FontWeight.w700,
+                                fontSize: 13,
+                              ),
+                            ),
+                            if (_requiredPermissionsGranted) ...[
+                              const SizedBox(width: 8),
+                              TextButton(
+                                onPressed: _navigateToNext,
+                                child: AppText(
+                                  'Skip'.tr,
+                                  color: Colors.grey.shade700,
+                                  fontWeight: FontWeight.w600,
+                                  fontSize: 13,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ],
+                    ],
+                  ),
                 ),
               ],
               const Spacer(),
-              if (!_allPermissionsGranted)
+              if (!_requiredPermissionsGranted)
                 SizedBox(
                   width: double.infinity,
                   child: OutlinedButton(
@@ -210,6 +278,25 @@ class _PermissionScreenState extends State<PermissionScreen>
                     ),
                     child: AppText('Allow Permissions'.tr,
                       color: AppColors.primaryColor,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 16,
+                    ),
+                  ),
+                )
+              else if (!GetPlatform.isIOS && !isSystemAlertWindowGranted)
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton(
+                    onPressed: _navigateToNext,
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppColors.primaryColor,
+                      padding: const EdgeInsets.symmetric(vertical: 16),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    child: AppText('Skip & Continue'.tr,
+                      color: Colors.white,
                       fontWeight: FontWeight.bold,
                       fontSize: 16,
                     ),

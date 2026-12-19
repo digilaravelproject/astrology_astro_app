@@ -7,7 +7,6 @@ import 'package:astro_astrologer/core/constants/app_constants.dart';
 import 'package:astro_astrologer/core/constants/app_urls.dart';
 import 'package:astro_astrologer/core/services/network/api_client.dart';
 import 'package:astro_astrologer/core/services/webrtc/native_audio_router.dart';
-import 'package:astro_astrologer/core/services/foreground_task_service.dart';
 import 'package:astro_astrologer/core/services/diagnostics/audio_debug_logger.dart';
 import 'package:astro_astrologer/core/utils/logger.dart';
 
@@ -184,6 +183,15 @@ class WebRTCService {
       await initAudioSession();
     } catch (e) {
       Logger.e('WebRTCService: Error initializing local stream -> $e');
+      if (peerConnection == null && localStream == null) {
+        _androidAudioConfigured = false;
+        _speakerConfigured = false;
+        if (Platform.isAndroid) {
+          try {
+            await NativeAudioRouter.resetAudioRoute();
+          } catch (_) {}
+        }
+      }
       rethrow;
     } finally {
       if (!completer.isCompleted) {
@@ -976,12 +984,8 @@ class WebRTCService {
       // 1-2. Stop and dispose all local/remote tracks and peer connection FIRST
       await _disposeMediaAndPeerConnection();
 
-      // 3. Stop foreground task service
-      try {
-        ForegroundTaskService.stopService();
-      } catch (_) {}
-
-      // 4. Reset audio route LAST so C++ WebRTC destructor cannot re-assert MODE_IN_COMMUNICATION
+      // 3. Reset audio route LAST so C++ WebRTC destructor cannot re-assert MODE_IN_COMMUNICATION.
+      // ForegroundTaskService.stopService() is awaited by CallSessionController.cleanUp().
       if (Platform.isAndroid) {
         await NativeAudioRouter.resetAudioRoute();
       } else {

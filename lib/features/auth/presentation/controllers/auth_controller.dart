@@ -13,6 +13,7 @@ import 'package:astro_astrologer/features/profile/model/other_details_model.dart
 import 'package:astro_astrologer/features/profile/model/skill_model.dart';
 import 'package:astro_astrologer/core/services/websocket/websocket_service.dart';
 import 'package:astro_astrologer/core/services/fcm_notification_service.dart';
+import 'package:astro_astrologer/core/services/permissions/app_permission_service.dart';
 import 'package:astro_astrologer/core/services/network/api_client.dart';
 
 class AuthController extends GetxController {
@@ -190,7 +191,13 @@ class AuthController extends GetxController {
           print('WebSocket connect error: $e');
         }
 
-        Get.offAllNamed(RouteHelper.getDashboardRoute());
+        final hasPerms =
+            await AppPermissionService.areStartupPermissionsGranted();
+        Get.offAllNamed(
+          hasPerms
+              ? RouteHelper.getDashboardRoute()
+              : RouteHelper.getPermissionRoute(),
+        );
       } else {
         CustomSnackBar.showError(response.message);
       }
@@ -425,7 +432,13 @@ class AuthController extends GetxController {
         // Connect WebSocket & Register FCM Token after successful login
         Get.find<WebSocketService>().connect();
         FCMNotificationService.registerDeviceToken(null);
-        Get.offAllNamed(RouteHelper.getDashboardRoute());
+        final hasPerms =
+            await AppPermissionService.areStartupPermissionsGranted();
+        Get.offAllNamed(
+          hasPerms
+              ? RouteHelper.getDashboardRoute()
+              : RouteHelper.getPermissionRoute(),
+        );
       } else {
         CustomSnackBar.showError(response.message ?? 'OTP verification failed');
       }

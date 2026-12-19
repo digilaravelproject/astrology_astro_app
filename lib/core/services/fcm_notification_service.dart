@@ -337,29 +337,40 @@ class FCMNotificationService {
     });
 
     // 6. Cold Start / Initial Message Handler
+    //    `call`, `chat`, and `assistance_chat` cold-start launches are owned by ColdStartDetector.
+    //    Keep non-communication notification types routed here so none regress.
     _firebaseMessaging.getInitialMessage().then((RemoteMessage? message) {
       if (message != null) {
         debugPrint('[FCMNotificationService] Cold-start notification detected: ${message.data}');
-        
-        final type = message.data['type']?.toString();
-        final notificationType = message.data['notification_type']?.toString();
-        final bool isChatAssistance = type == 'assistance_chat' || type == 'chat_assistance' || notificationType == 'assistance_chat';
+        final data = message.data;
+        final type = data['type']?.toString().toLowerCase();
+        final notificationType = data['notification_type']?.toString().toLowerCase();
+        final screen = data['screen']?.toString().toUpperCase();
 
-        if (isChatAssistance) {
-          pendingNotificationData = Map<String, dynamic>.from(message.data);
-          debugPrint('[FCMNotificationService] Stored pendingNotificationData for cold start.');
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (pendingNotificationData != null && Get.context != null) {
-              LocalNotificationService.handleNotificationRouting(jsonEncode(message.data), false, false);
-            }
-          });
-        } else {
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (Get.context != null) {
-              LocalNotificationService.handleNotificationRouting(jsonEncode(message.data), false, false);
-            }
-          });
+        final bool isCommHandledByColdStart =
+            type == 'call' ||
+            type == 'incoming_call' ||
+            type == 'chat' ||
+            type == 'incoming_chat' ||
+            type == 'assistance_chat' ||
+            type == 'chat_assistance' ||
+            notificationType == 'call' ||
+            notificationType == 'chat' ||
+            notificationType == 'assistance_chat' ||
+            screen == 'CALL_SCREEN' ||
+            screen == 'CHAT_SCREEN' ||
+            screen == 'ASSISTANCE_CHAT_SCREEN';
+
+        if (isCommHandledByColdStart) {
+          debugPrint('[FCMNotificationService] Skipping duplicate cold-start dispatch (owned by ColdStartDetector).');
+          return;
         }
+
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (Get.context != null) {
+            LocalNotificationService.handleNotificationRouting(jsonEncode(data), false, false);
+          }
+        });
       }
     });
   }
