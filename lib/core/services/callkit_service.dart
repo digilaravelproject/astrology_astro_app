@@ -219,6 +219,7 @@ class CallkitService {
             final sId = int.tryParse(sIdStr);
             if (sId != null) {
               ctrl.sessionId = sId;
+              ctrl.webrtcService.activeSessionId = sId;
               ctrl.isAcceptedLocally = true;
               ctrl.isCallScreenVisible = true;
               ctrl.status.value = CallStatus.ongoing;
@@ -271,6 +272,11 @@ class CallkitService {
                   success = await ctrl.acceptCallDirect();
                 }
                 debugPrint('CallKit: Accept result success = $success');
+                AudioDebugLogger.instance.logAsync(
+                  'CallKit',
+                  'accept_result',
+                  extra: {'sessionId': sId, 'success': success, 'hasSdp': finalOfferSdp.isNotEmpty},
+                );
 
                 if (!success) {
                   resetAcceptedFlags();

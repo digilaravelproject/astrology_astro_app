@@ -15,6 +15,7 @@ import 'call_controller.dart';
 import 'package:astro_astrologer/routes/app_routes.dart';
 import 'package:astro_astrologer/routes/route_helper.dart';
 import 'package:astro_astrologer/core/services/websocket/websocket_service.dart';
+import 'package:astro_astrologer/core/services/diagnostics/audio_debug_logger.dart';
 import 'package:astro_astrologer/core/services/storage/shared_prefs.dart';
 
 class CallWebRTCController extends GetxController {
@@ -27,17 +28,27 @@ class CallWebRTCController extends GetxController {
   bool _isCheckingCurrentSession = false;
 
   Future<bool> acceptCall(String offerSdp) async {
-    if (_orchestrator.sessionId == null) return false;
-    if (isAccepting) return false;
+    final currentSid = _orchestrator.sessionId;
+    if (currentSid == null) {
+      AudioDebugLogger.instance.logAsync('CallWebRTC', 'accept_skip_null_session');
+      return false;
+    }
+    if (isAccepting) {
+      AudioDebugLogger.instance.logAsync('CallWebRTC', 'accept_skip_already_accepting', extra: {'sessionId': currentSid});
+      return false;
+    }
     if (_orchestrator.status.value == CallStatus.ongoing && _orchestrator.webrtcService.peerConnection != null) {
       debugPrint('[CallWebRTCController] Call is already ongoing and WebRTC active. Skipping redundant acceptCall.');
+      AudioDebugLogger.instance.logAsync('CallWebRTC', 'accept_skip_already_ongoing', extra: {'sessionId': currentSid});
       return true;
     }
+    _orchestrator.webrtcService.activeSessionId = currentSid;
     isAccepting = true;
     try {
       final hasMicPermission =
           await AppPermissionService.ensureMicrophonePermission();
       if (!hasMicPermission) {
+        AudioDebugLogger.instance.logAsync('CallWebRTC', 'accept_skip_mic_denied', extra: {'sessionId': currentSid});
         _orchestrator.session.cleanUp();
         return false;
       }
@@ -67,6 +78,7 @@ class CallWebRTCController extends GetxController {
 
       if (sdpToUse.isEmpty || !sdpToUse.contains('v=')) {
         Logger.e('acceptCall failed: No offer SDP found locally or via current-session API.');
+        AudioDebugLogger.instance.logAsync('CallWebRTC', 'accept_skip_sdp_missing', extra: {'sessionId': currentSid});
         _orchestrator.session.cleanUp();
         isAccepting = false;
         CustomSnackBar.showError('Could not connect: User offer missing.');
@@ -85,6 +97,7 @@ class CallWebRTCController extends GetxController {
         await Future.delayed(const Duration(milliseconds: 800));
       }
 
+      AudioDebugLogger.instance.logAsync('CallWebRTC', 'accept_offer_start', extra: {'sessionId': _orchestrator.sessionId});
       final answerDescription = await _orchestrator.webrtcService.acceptOffer(_orchestrator.sessionId!, sdpToUse);
       
       // Connect WebSocket in background without blocking acceptCall HTTP request
@@ -137,12 +150,14 @@ class CallWebRTCController extends GetxController {
           }
           return true;
         }
+        AudioDebugLogger.instance.logAsync('CallWebRTC', 'accept_api_failed', extra: {'sessionId': currentSid, 'msg': response.message});
         _orchestrator.session.cleanUp();
         CustomSnackBar.showError('Failed to accept call: ${response.message}');
         return false;
       }
     } catch (e) {
       Logger.e('CallWebRTCController: Exception in acceptCall -> $e');
+      AudioDebugLogger.instance.logAsync('CallWebRTC', 'accept_exception', extra: {'sessionId': currentSid, 'err': e.toString()});
       _orchestrator.session.cleanUp();
       CustomSnackBar.showError(
         'Could not start call audio. Please check microphone permission and try again.',
@@ -184,6 +199,7 @@ class CallWebRTCController extends GetxController {
       return true;
     }
     Logger.e('acceptCallDirect failed: No offer SDP available.');
+    AudioDebugLogger.instance.logAsync('CallWebRTC', 'accept_direct_no_sdp', extra: {'sessionId': _orchestrator.sessionId});
     _orchestrator.session.cleanUp();
     return false;
   }

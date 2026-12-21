@@ -12,7 +12,8 @@ class AppConstants {
   static const bool isHandleErrorScreen = false;
   static const bool handleError = true; // manages logic-level error flow.
   static const bool showToaster = false; // manages UI-level notifications.
-  static const bool showAudioDebugLogsExport = false; // controls visibility of Export Audio Debug Logs in profile/settings UI.
+  // TEST/DIAGNOSTIC BUILD: kept true for field .txt log export — confirm before final production release.
+  static const bool showAudioDebugLogsExport = true; // controls visibility of Export Audio Debug Logs in profile/settings UI.
 
   // API base URLs
   static String imageUrl = '$baseUrl';

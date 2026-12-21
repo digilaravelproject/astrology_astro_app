@@ -602,6 +602,18 @@ class WebRTCService {
   }
 
   Future<void> _applySpeakerRoute(bool isSpeakerOn, {bool force = false}) async {
+    if (Platform.isAndroid &&
+        !hasActiveResources &&
+        _activeSessionId == null &&
+        peerConnection == null &&
+        localStream == null) {
+      AudioDebugLogger.instance.logAsync(
+        'WebRTCService',
+        'toggleSpeaker_ignored_idle',
+        extra: {'speaker': isSpeakerOn, 'force': force},
+      );
+      return;
+    }
     if (!force && _speakerConfigured && currentSpeakerState == isSpeakerOn) {
       return;
     }
@@ -957,19 +969,19 @@ class WebRTCService {
     }
   }
 
-  Future<void> dispose() async {
+  Future<void> dispose({int? fallbackSessionId}) async {
     if (_isDisposing) {
       if (_disposeCompleter != null && !_disposeCompleter!.isCompleted) {
         await _disposeCompleter!.future;
       }
       return;
     }
-    if (!hasActiveResources) return;
+    if (!hasActiveResources && fallbackSessionId == null) return;
     _isDisposing = true;
     final disposeCompleter = Completer<void>();
     _disposeCompleter = disposeCompleter;
     try {
-      final closedSessionId = _activeSessionId;
+      final closedSessionId = _activeSessionId ?? fallbackSessionId;
       AudioDebugLogger.instance.logAsync(
         'WebRTCService',
         'dispose_start',

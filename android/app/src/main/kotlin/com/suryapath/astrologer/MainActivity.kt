@@ -31,6 +31,7 @@ class MainActivity : FlutterActivity() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var isCallAudioActive = false
+    private var hasCapturedAudioInProcess = false
     private var currentSpeakerTarget: Boolean? = null
     private var hasAppliedInitialVolume = false
     private var audioMethodChannel: MethodChannel? = null
@@ -111,6 +112,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun acquireCallResources(audioManager: AudioManager) {
+        hasCapturedAudioInProcess = true
         try {
             // 1. Explicit Voice Communication Audio Focus so OS does not mute stream in background
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -215,6 +217,7 @@ class MainActivity : FlutterActivity() {
                 val desc = device?.let { "${deviceTypeName(it.type)}(${it.type}):${it.productName}" }
                 lastConfirmedCommDevice = desc ?: "null"
                 Log.d("AudioRouter", "onCommunicationDeviceChanged -> $lastConfirmedCommDevice (active=$isCallAudioActive)")
+                emitCommDeviceChangedEvent(lastConfirmedCommDevice ?: "null", audioManager)
 
                 // If Android HAL re-asserts speakerphone after call teardown when idle, clear it cleanly
                 if (!isCallAudioActive && audioFocusRequest == null &&
@@ -420,7 +423,11 @@ class MainActivity : FlutterActivity() {
                     }
                     val targetDevice = findPreferredNonSpeakerDevice(devices)
                     if (targetDevice != null) {
-                        if (currentComm?.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
+                        // Only clearCommunicationDevice() before setCommunicationDevice() on API 31-32 (Android 12/12L)
+                        // where Vivo V2111 kept SPEAKER(2) latched; on API 33+ switching directly avoids dropping the sink.
+                        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.S_V2 &&
+                            currentComm?.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                        ) {
                             try {
                                 audioManager.clearCommunicationDevice()
                             } catch (_: Exception) {}
@@ -623,6 +630,23 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun emitCommDeviceChangedEvent(commDevice: String, audioManager: AudioManager) {
+        val snapshot = buildAudioStateSnapshot(audioManager)
+        runOnUiThread {
+            try {
+                audioMethodChannel?.invokeMethod(
+                    "onCommunicationDeviceChanged",
+                    mapOf(
+                        "commDevice" to commDevice,
+                        "snapshot" to snapshot
+                    )
+                )
+            } catch (e: Exception) {
+                Log.w("AudioRouter", "Failed emitting comm device event: ${e.message}")
+            }
+        }
+    }
+
     private fun buildAudioStateSnapshot(audioManager: AudioManager): Map<String, Any?> {
         return try {
             val mode = audioManager.mode
@@ -710,6 +734,9 @@ class MainActivity : FlutterActivity() {
                 "activeCommPlaybackCount" to activeCommPlayCount,
                 "activeRecordings" to activeRecSummary,
                 "startupReset" to "$startupResetStatus|route=$lastRouteDebug",
+                "pid" to android.os.Process.myPid(),
+                "btPerm" to hasBluetoothConnectPermission(),
+                "hasCaptured" to hasCapturedAudioInProcess,
                 "sdkInt" to Build.VERSION.SDK_INT
             )
         } catch (e: Exception) {

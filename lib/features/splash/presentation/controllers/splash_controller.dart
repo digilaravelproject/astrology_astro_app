@@ -22,6 +22,7 @@ import 'package:astro_astrologer/core/services/foreground_task_service.dart';
 import 'package:astro_astrologer/features/chat/presentation/pages/chat_screen.dart';
 import 'package:astro_astrologer/features/chat/presentation/bindings/chat_binding.dart';
 import 'package:astro_astrologer/features/chat/presentation/pages/assistance_chat_room_screen.dart';
+import 'package:astro_astrologer/core/services/diagnostics/audio_debug_logger.dart';
 import 'package:astro_astrologer/features/home/presentation/controllers/dashboard_controller.dart';
 
 class SplashController extends GetxController {
@@ -214,6 +215,7 @@ class SplashController extends GetxController {
     }
     final ctrl = Get.find<CallController>();
     ctrl.sessionId = intent.sessionId;
+    ctrl.webrtcService.activeSessionId = intent.sessionId;
     ctrl.isAcceptedLocally = true;
     ctrl.isCallScreenVisible = true;
     ctrl.status.value = CallStatus.ongoing;
@@ -248,10 +250,21 @@ class SplashController extends GetxController {
               finalOfferSdp = fetchedSdp;
             }
           }
-          if (finalOfferSdp.isNotEmpty) {
-            await ctrl.acceptCall(finalOfferSdp);
-          } else {
-            await ctrl.acceptCallDirect();
+          AudioDebugLogger.instance.logAsync(
+            'Splash',
+            'cold_start_accept_start',
+            extra: {'sessionId': intent.sessionId, 'hasSdp': finalOfferSdp.isNotEmpty},
+          );
+          final bool success = finalOfferSdp.isNotEmpty
+              ? await ctrl.acceptCall(finalOfferSdp)
+              : await ctrl.acceptCallDirect();
+          AudioDebugLogger.instance.logAsync(
+            'Splash',
+            'cold_start_accept_result',
+            extra: {'sessionId': intent.sessionId, 'success': success},
+          );
+          if (!success && ctrl.webrtcService.peerConnection == null && !ctrl.isEndingCall) {
+            await ctrl.checkCurrentActiveCallSession();
           }
         } catch (e) {
           print('[SPLASH] Cold start call accept error: $e');
@@ -263,6 +276,15 @@ class SplashController extends GetxController {
         await CallkitService.endCall(intent.sessionId.toString());
       });
       print('[SPLASH] CallKit is already handling accept for session ${intent.sessionId}. Skipping redundant accept call.');
+      AudioDebugLogger.instance.logAsync(
+        'Splash',
+        'cold_start_accept_skipped',
+        extra: {
+          'sessionId': intent.sessionId,
+          'handling': CallkitService.isHandlingAcceptedCall,
+          'lastAccepted': CallkitService.lastAcceptedSessionId,
+        },
+      );
     }
   }
 

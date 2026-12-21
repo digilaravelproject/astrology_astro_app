@@ -83,6 +83,20 @@ class AudioDebugLogger {
   String _deviceHeader = 'Header: uninitialized';
   bool _initialized = false;
   bool _listenerRegistered = false;
+  final Set<String> _initialRecSessionIds = <String>{};
+
+  static final RegExp _recSessionIdRegex = RegExp(r'sid=(\d+)');
+
+  static Set<String> _extractRecSessionIds(Map<String, dynamic> snapshot) {
+    final recs = snapshot['activeRecordings'];
+    if (recs is! List) return const <String>{};
+    final ids = <String>{};
+    for (final entry in recs) {
+      final m = _recSessionIdRegex.firstMatch(entry.toString());
+      if (m != null) ids.add(m.group(1)!);
+    }
+    return ids;
+  }
 
   static void _defaultCrashlyticsLog(String message) {
     try {
@@ -131,7 +145,18 @@ class AudioDebugLogger {
       NativeAudioRouter.setAudioEventHandler(_handleNativeEvent);
     }
 
-    await logEvent('AppInit', 'logger_initialized', captureSnapshot: Platform.isAndroid);
+    final initSnapshot = Platform.isAndroid ? await _snapshotProvider() : null;
+    if (initSnapshot != null) {
+      _initialRecSessionIds
+        ..clear()
+        ..addAll(_extractRecSessionIds(initSnapshot));
+    }
+    await logEvent(
+      'AppInit',
+      'logger_initialized',
+      captureSnapshot: false,
+      preCapturedSnapshot: initSnapshot,
+    );
   }
 
   Future<dynamic> _handleNativeEvent(MethodCall call) async {
@@ -151,6 +176,23 @@ class AudioDebugLogger {
       await logEvent(
         'AudioFocus',
         '$focusName($focusCode)',
+        captureSnapshot: snapshot == null,
+        preCapturedSnapshot: snapshot,
+      );
+    } else if (call.method == 'onCommunicationDeviceChanged') {
+      final args = call.arguments;
+      String commDevice = 'unknown';
+      Map<String, dynamic>? snapshot;
+      if (args is Map) {
+        commDevice = args['commDevice']?.toString() ?? 'unknown';
+        final rawSnap = args['snapshot'];
+        if (rawSnap is Map) {
+          snapshot = rawSnap.map((k, v) => MapEntry(k.toString(), v));
+        }
+      }
+      await logEvent(
+        'CommDevice',
+        commDevice,
         captureSnapshot: snapshot == null,
         preCapturedSnapshot: snapshot,
       );
@@ -333,6 +375,25 @@ class AudioDebugLogger {
         mode == _androidModeInCommunication || modeName == 'MODE_IN_COMMUNICATION';
 
     if (isStuckInComm) {
+      final currentRecIds = _extractRecSessionIds(snapshot);
+      final bool onlyPreExistingRecs = currentRecIds.isNotEmpty &&
+          _initialRecSessionIds.isNotEmpty &&
+          currentRecIds.every(_initialRecSessionIds.contains);
+      if (onlyPreExistingRecs) {
+        await logEvent(
+          'Watchdog',
+          'external_or_orphan_recorder',
+          captureSnapshot: false,
+          preCapturedSnapshot: snapshot,
+          extra: {
+            'sessionType': sessionType,
+            if (sessionId != null) 'sessionId': sessionId,
+            'preExistingSids': currentRecIds.join(','),
+          },
+        );
+        return false;
+      }
+
       final recentTail = _recentLines.toList().reversed.take(25).toList().reversed.join('\n');
       final reason =
           'AudioManager.mode stuck in MODE_IN_COMMUNICATION after $sessionType end';
@@ -448,6 +509,15 @@ class AudioDebugLogger {
     }
     if (s['startupReset'] != null) {
       extras.add('reset=${s['startupReset']}');
+    }
+    if (s['pid'] != null) {
+      extras.add('pid=${s['pid']}');
+    }
+    if (s['btPerm'] != null) {
+      extras.add('btPerm=${s['btPerm']}');
+    }
+    if (s['hasCaptured'] != null) {
+      extras.add('cap=${s['hasCaptured']}');
     }
     final extraSuffix = extras.isEmpty ? '' : ' ${extras.join(' ')}';
     return 'mode=$modeName(${s['mode']}) '

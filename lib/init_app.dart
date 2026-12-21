@@ -27,7 +27,9 @@ Future<void> initApp() async {
   // Initialize Crashlytics
   FlutterError.onError = (FlutterErrorDetails details) {
     final errorString = details.exceptionAsString();
-    final bool isImageError = details.library == 'image resource service';
+    final bool isImageError = details.library == 'image resource service' ||
+        errorString.contains('CachedNetworkImageProvider') ||
+        errorString.contains('resolving an image codec');
     final bool isNetworkError =
         errorString.contains('HttpException') ||
         errorString.contains('SocketException') ||
@@ -36,7 +38,12 @@ Future<void> initApp() async {
     final bool isAssetError = errorString.contains('Unable to load asset');
     final bool isUIWarning = errorString.contains('ListTile background');
 
-    if (isImageError || isNetworkError || isAssetError || isUIWarning) {
+    if (isImageError) {
+      // Avoid flooding Crashlytics breadcrumbs with DiagnosticsProperty<ImageProvider> noise
+      debugPrint('[ImageError] ${details.exceptionAsString()}');
+      return;
+    }
+    if (isNetworkError || isAssetError || isUIWarning) {
       FirebaseCrashlytics.instance.recordFlutterError(details);
     } else {
       FirebaseCrashlytics.instance.recordFlutterFatalError(details);
@@ -91,12 +98,13 @@ Future<void> initApp() async {
   // Initialize FCM Notification service (Foreground + Background + Terminated)
   await FCMNotificationService.initialize();
 
+  // Initialize non-breaking audio diagnostic logger BEFORE CallKit & cold-start detection
+  // so early accept/reject/SDP breadcrumbs are never missed.
+  await AudioDebugLogger.instance.init();
+
   // Initialize Callkit listeners
   CallkitService.init();
 
   // Detect any cold-start communication intent (CallKit, Local Notification, FCM)
   await ColdStartDetector.detect();
-
-  // Initialize non-breaking audio diagnostic logger
-  await AudioDebugLogger.instance.init();
 }

@@ -37,23 +37,25 @@ class DownloadFormScreen extends StatelessWidget {
   Widget _buildFormItem(String formName) {
     return Container(
       decoration: const BoxDecoration(
-        color: Colors.white,
         border: Border(bottom: BorderSide(color: Color(0xFFEEEEEE))),
       ),
-      child: ListTile(
-        contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
-        title: AppText(
-          formName,
-          fontSize: 15,
-          fontWeight: FontWeight.w500,
-          color: const Color(0xFF4A4A4A),
+      child: Material(
+        color: Colors.white,
+        child: ListTile(
+          contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
+          title: AppText(
+            formName,
+            fontSize: 15,
+            fontWeight: FontWeight.w500,
+            color: const Color(0xFF4A4A4A),
+          ),
+          trailing: Icon(
+            Icons.arrow_forward_ios_rounded,
+            size: 16,
+            color: Colors.grey.shade400,
+          ),
+          onTap: () => Get.to(() => FormWebViewScreen(formName: formName)),
         ),
-        trailing: Icon(
-          Icons.arrow_forward_ios_rounded,
-          size: 16,
-          color: Colors.grey.shade400,
-        ),
-        onTap: () => Get.to(() => FormWebViewScreen(formName: formName)),
       ),
     );
   }
