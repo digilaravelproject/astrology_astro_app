@@ -44,9 +44,10 @@ class _CallScreenState extends State<CallScreen> {
         controller.status.value.name == 'ringing' ||
         controller.status.value.name == 'dialing') {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (controller.sessionId != null && controller.consumerName != null) {
+        final ctx = Get.context;
+        if (ctx != null && controller.sessionId != null && controller.consumerName != null) {
           controller.minimizeToBubble(
-            Get.context!,
+            ctx,
             controller.consumerName!,
             controller.consumerImage ?? "",
             shouldPop: false,
@@ -179,9 +180,7 @@ class _CallScreenState extends State<CallScreen> {
                                 ),
                               ),
                               child: Text(
-                                status == CallStatus.ongoing
-                                    ? 'Ongoing Call'
-                                    : status.name.toUpperCase(),
+                                _formatStatusLabel(status),
                                 style: const TextStyle(
                                   color: Colors.white,
                                   fontSize: 12,
@@ -201,6 +200,47 @@ class _CallScreenState extends State<CallScreen> {
                                   letterSpacing: -0.5,
                                 ),
                               ),
+                              Obx(() {
+                                if (!controller.isMicSilencedBySystem.value) {
+                                  return const SizedBox.shrink();
+                                }
+                                return Container(
+                                  margin: const EdgeInsets.only(top: 10),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 6,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: Colors.amber.shade700.withValues(alpha: 0.22),
+                                    borderRadius: BorderRadius.circular(20),
+                                    border: Border.all(
+                                      color: Colors.amber.shade300.withValues(alpha: 0.6),
+                                    ),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.mic_off_rounded,
+                                        color: Colors.amber.shade200,
+                                        size: 14,
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Flexible(
+                                        child: Text(
+                                          'Another app is using the microphone',
+                                          style: TextStyle(
+                                            color: Colors.amber.shade100,
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w500,
+                                          ),
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                );
+                              }),
                             ],
                           ],
                         ),
@@ -279,9 +319,7 @@ class _CallScreenState extends State<CallScreen> {
                     if (status != CallStatus.ongoing) ...[
                       const SizedBox(height: 8),
                       Text(
-                        status == CallStatus.ringing
-                            ? 'Incoming Audio Call'
-                            : 'Connecting...',
+                        _formatStatusSubtitle(status),
                         style: TextStyle(
                           color:
                               status == CallStatus.ringing
@@ -311,7 +349,11 @@ class _CallScreenState extends State<CallScreen> {
                             GestureDetector(
                               onTap: () {
                                 controller.rejectCall();
-                                Get.back();
+                                if (Navigator.of(context).canPop()) {
+                                  Get.back();
+                                } else {
+                                  Get.offAllNamed(RouteHelper.getDashboardRoute());
+                                }
                               },
                               child: Container(
                                 width: 72,
@@ -350,6 +392,7 @@ class _CallScreenState extends State<CallScreen> {
                           children: [
                             GestureDetector(
                               onTap: () async {
+                                if (controller.webrtc.isAccepting) return;
                                 String sdp = (controller.incomingOfferSdp != null &&
                                         controller.incomingOfferSdp!.contains('v='))
                                     ? controller.incomingOfferSdp!
@@ -367,8 +410,13 @@ class _CallScreenState extends State<CallScreen> {
                                 if (success) {
                                   // Already on CallScreen — just pop dialog overlay if open
                                   if (Get.isDialogOpen == true) Get.back();
-                                } else {
-                                  Get.back();
+                                } else if (!controller.webrtc.isAccepting &&
+                                    controller.status.value != CallStatus.ongoing) {
+                                  if (Get.key.currentState?.canPop() ?? false) {
+                                    Get.back();
+                                  } else {
+                                    Get.offAllNamed(RouteHelper.getDashboardRoute());
+                                  }
                                 }
                               },
                               child: Container(
@@ -555,6 +603,64 @@ class _CallScreenState extends State<CallScreen> {
         ),
       ],
     );
+  }
+
+  String _formatStatusLabel(CallStatus status) {
+    switch (status) {
+      case CallStatus.ongoing:
+        return 'Ongoing Call';
+      case CallStatus.ringing:
+        return 'INCOMING CALL';
+      case CallStatus.dialing:
+        return 'DIALING';
+      case CallStatus.waiting:
+        return 'WAITING';
+      case CallStatus.initiated:
+        return 'CONNECTING';
+      case CallStatus.completed:
+        return 'CALL ENDED';
+      case CallStatus.cancelled:
+        return 'CALL CANCELLED';
+      case CallStatus.rejected:
+        return 'CALL DECLINED';
+      case CallStatus.missed:
+      case CallStatus.timeout:
+        return 'NO ANSWER';
+      case CallStatus.failed:
+        return 'CALL FAILED';
+      case CallStatus.idle:
+      case CallStatus.none:
+        return 'ENDING CALL';
+    }
+  }
+
+  String _formatStatusSubtitle(CallStatus status) {
+    switch (status) {
+      case CallStatus.ongoing:
+        return 'Ongoing Call';
+      case CallStatus.ringing:
+        return 'Incoming Audio Call';
+      case CallStatus.dialing:
+        return 'Calling...';
+      case CallStatus.waiting:
+        return 'Waiting in queue...';
+      case CallStatus.initiated:
+        return 'Connecting...';
+      case CallStatus.completed:
+        return 'Call ended';
+      case CallStatus.cancelled:
+        return 'Call cancelled';
+      case CallStatus.rejected:
+        return 'Call declined';
+      case CallStatus.missed:
+      case CallStatus.timeout:
+        return 'No answer';
+      case CallStatus.failed:
+        return 'Unable to connect';
+      case CallStatus.idle:
+      case CallStatus.none:
+        return 'Closing...';
+    }
   }
 
   /// Decides which end dialog to show based on session state

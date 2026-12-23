@@ -79,24 +79,39 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
         type?.toLowerCase() == 'chat_rejected' ||
         type?.toLowerCase() == 'call_rejected' ||
         type?.toLowerCase() == 'call_dismissed') {
+      final lowerType = (type ?? '').toLowerCase();
+      final isChatOnly = lowerType.startsWith('chat_') && !title.toLowerCase().contains('call');
       LocalNotificationService.markSessionCancelled(parsedSessionId.toString());
-      CallkitService.endCall(parsedSessionId.toString());
+      if (parsedSessionId > 0) {
+        CallkitService.endCall(parsedSessionId.toString());
+      }
       LocalNotificationService.cancelOngoingLiveNotification(parsedSessionId);
-      LocalNotificationService.cancelOngoingCallNotification(parsedSessionId);
-      FloatingCallBubble.dismiss(stopForegroundService: true);
-      FloatingChatBubble.dismiss(stopForegroundService: true);
-      ForegroundTaskService.stopService();
+      if (isChatOnly) {
+        FloatingChatBubble.dismiss(stopForegroundService: false);
+      } else {
+        LocalNotificationService.cancelOngoingCallNotification(parsedSessionId);
+        final activeBubbleSid = FloatingCallBubble.sessionId;
+        if (parsedSessionId <= 0 || activeBubbleSid == null || activeBubbleSid == parsedSessionId) {
+          FloatingCallBubble.dismiss(stopForegroundService: true);
+          ForegroundTaskService.stopService();
+        }
+      }
       return;
     } else if (title.contains('Call Ended') ||
         type?.toLowerCase() == 'call_ended' ||
         type?.toLowerCase() == 'session_completed' ||
         type?.toLowerCase() == 'call_failed') {
       LocalNotificationService.markSessionCancelled(parsedSessionId.toString());
-      CallkitService.endCall(parsedSessionId.toString());
+      if (parsedSessionId > 0) {
+        CallkitService.endCall(parsedSessionId.toString());
+      }
       LocalNotificationService.cancelOngoingLiveNotification(parsedSessionId);
       LocalNotificationService.cancelOngoingCallNotification(parsedSessionId);
-      FloatingCallBubble.dismiss(stopForegroundService: true);
-      ForegroundTaskService.stopService();
+      final activeBubbleSid = FloatingCallBubble.sessionId;
+      if (parsedSessionId <= 0 || activeBubbleSid == null || activeBubbleSid == parsedSessionId) {
+        FloatingCallBubble.dismiss(stopForegroundService: true);
+        ForegroundTaskService.stopService();
+      }
       return;
     } else if (type?.toUpperCase() == 'CHAT_REQUEST' || type?.toUpperCase() == 'CALL_REQUEST' || type?.toLowerCase() == 'call' || type?.toLowerCase() == 'audio_call' || type?.toLowerCase() == 'video_call' || type?.toLowerCase() == 'chat') {
       // 1. Freshness check: reject stale incoming call pushes (>35s or past expires_at)

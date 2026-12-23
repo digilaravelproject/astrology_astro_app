@@ -46,6 +46,7 @@ class CallSessionController extends GetxController with WidgetsBindingObserver {
   Timer? ringingTimer;
   bool isSummaryShown = false;
   bool _isCleaningUp = false;
+  int _cleanupGen = 0;
   int? _lastEndedSessionId;
 
   StreamSubscription? _initiatedSubscription;
@@ -112,9 +113,9 @@ class CallSessionController extends GetxController with WidgetsBindingObserver {
             );
             CallkitService.endCall(incomingId.toString());
           }
-          if (incomingId == sessionId || sessionId == 0 || sessionId == null) {
+          if (sessionId != null && sessionId! > 0 && incomingId == sessionId) {
             final reason = data['reason']?.toString() ?? 'dismissed';
-            handleCallDismissed(reason);
+            handleCallDismissed(reason, expectedSessionId: incomingId);
           }
         }
       }
@@ -140,6 +141,14 @@ class CallSessionController extends GetxController with WidgetsBindingObserver {
 
     _sdpSubscription = WebSocketState.sdpUpdateData.listen((data) async {
       if (data.isNotEmpty) {
+        final senderId = int.tryParse(
+          (data['senderId'] ?? data['sender_id'])?.toString() ?? '',
+        );
+        if (senderId != null &&
+            WebSocketState.currentUserId != null &&
+            senderId == WebSocketState.currentUserId) {
+          return;
+        }
         final session = data['session'];
         final incomingId = int.tryParse(
           session?['id']?.toString() ?? data['session_id']?.toString() ?? '',
@@ -156,15 +165,21 @@ class CallSessionController extends GetxController with WidgetsBindingObserver {
                   .handleIncomingOfferAndCreateAnswer(incomingId, sdp);
               if (answer != null) {
                 final apiClient = Get.find<ApiClient>();
-                await apiClient.post(
+                final resp = await apiClient.post(
                   AppUrls.updateSdp(incomingId),
                   data: {'sdp': answer.sdp, 'type': 'answer'},
                   handleError: false,
                   showErrorScreen: false,
                 );
-                Logger.d(
-                  'CallSessionController: Dispatched renegotiation answer.',
-                );
+                if (!resp.isSuccess) {
+                  Logger.w(
+                    'CallSessionController: updateSdp answer failed for session $incomingId -> ${resp.message}',
+                  );
+                } else {
+                  Logger.d(
+                    'CallSessionController: Dispatched renegotiation answer.',
+                  );
+                }
               }
             } else if (type == 'answer') {
               await _orchestrator.webrtcService.setRemoteAnswer(sdp);
@@ -351,41 +366,63 @@ class CallSessionController extends GetxController with WidgetsBindingObserver {
     );
   }
 
-  void handleCallDismissed(String reason) {
+  void handleCallDismissed(String reason, {int? expectedSessionId}) {
+    final activeSid = sessionId;
+    if (expectedSessionId != null &&
+        expectedSessionId > 0 &&
+        activeSid != null &&
+        activeSid > 0 &&
+        expectedSessionId != activeSid) {
+      Logger.d(
+        'CallSessionController: Ignoring stale dismissal for session $expectedSessionId (active=$activeSid)',
+      );
+      return;
+    }
+    if (activeSid == null &&
+        status.value == CallStatus.idle &&
+        !_orchestrator.webrtcService.hasActiveResources) {
+      return;
+    }
     status.value = CallStatus.values.firstWhere(
       (e) => e.name == reason,
       orElse: () => CallStatus.cancelled,
     );
-    final sid = sessionId;
-    if (sid != null && sid > 0) {
-      SharedPrefs.setBool('session_ended_$sid', true);
-    }
+    final sid = activeSid ?? expectedSessionId;
     final wasVisible = isCallScreenVisible;
-    cleanUp();
+    cleanUp(markSessionEnded: true);
     if (wasVisible ||
-        (Get.isDialogOpen ?? false) ||
         Get.currentRoute == '/CallScreen' ||
         Get.currentRoute == '/call-screen' ||
         Get.currentRoute == AppRoutes.callScreen) {
       if (Get.isDialogOpen ?? false) Get.back();
-      if (Get.previousRoute.isNotEmpty &&
-          Get.previousRoute != '/' &&
-          Get.previousRoute != AppRoutes.splash) {
+      if (Get.key.currentState?.canPop() ?? false) {
         Get.back();
       } else {
         Get.offAllNamed(RouteHelper.getDashboardRoute());
       }
     }
+    if (sid != null && sid > 0) {
+      SharedPrefs.setBool('session_ended_$sid', true);
+    }
   }
 
   void handleCallEnded(Map<String, dynamic> data) {
     final session = data['session'];
-    int sId = sessionId ?? 0;
-    if (session != null) {
-      sId = int.tryParse(session['id']?.toString() ?? '') ?? sId;
-    } else if (data['session_id'] != null) {
-      sId = int.tryParse(data['session_id']?.toString() ?? '') ?? sId;
+    final int? incomingId =
+        int.tryParse(session?['id']?.toString() ?? '') ??
+        int.tryParse(data['session_id']?.toString() ?? '') ??
+        int.tryParse(data['id']?.toString() ?? '');
+    if (incomingId != null &&
+        incomingId > 0 &&
+        sessionId != null &&
+        sessionId! > 0 &&
+        incomingId != sessionId) {
+      Logger.d(
+        'CallSessionController: Ignoring stale call_ended for session $incomingId (active=$sessionId)',
+      );
+      return;
     }
+    final int sId = incomingId ?? sessionId ?? 0;
     if (isSummaryShown) return;
     if (sId > 0 && _lastEndedSessionId == sId) return;
     if (status.value == CallStatus.idle && sessionId == null && !_orchestrator.webrtcService.hasActiveResources) {
@@ -397,11 +434,8 @@ class CallSessionController extends GetxController with WidgetsBindingObserver {
     isSummaryShown = true;
     status.value = CallStatus.completed;
 
-    if (sId > 0) {
-      SharedPrefs.setBool('session_ended_$sId', true);
-    }
     final wasVisible = isCallScreenVisible;
-    cleanUp();
+    cleanUp(markSessionEnded: true);
 
     if (wasVisible ||
         Get.currentRoute == '/CallScreen' ||
@@ -410,9 +444,7 @@ class CallSessionController extends GetxController with WidgetsBindingObserver {
       if (Get.isDialogOpen ?? false) {
         Get.back();
       }
-      if (Get.previousRoute.isNotEmpty &&
-          Get.previousRoute != '/' &&
-          Get.previousRoute != AppRoutes.splash) {
+      if (Get.key.currentState?.canPop() ?? false) {
         Get.back();
       } else {
         Get.offAllNamed(RouteHelper.getDashboardRoute());
@@ -487,13 +519,14 @@ class CallSessionController extends GetxController with WidgetsBindingObserver {
     });
   }
 
-  Future<void> showOngoingNotification() async {
+  Future<void> showOngoingNotification({bool allowStart = true}) async {
     try {
       final name = consumerName ?? 'User';
       await ForegroundTaskService.startActiveSessionNotification(
         title: 'Active Call with $name',
         type: 'Call',
         startedAt: callStartedAt ?? DateTime.now(),
+        allowStart: allowStart,
       );
     } catch (e) {
       debugPrint('Failed to show ongoing notification: $e');
@@ -510,8 +543,7 @@ class CallSessionController extends GetxController with WidgetsBindingObserver {
 
   Future<void> stopRingtone() => SoundVibrationService().stopRingtone();
 
-  void cleanUp() {
-    if (_isCleaningUp) return;
+  void cleanUp({bool markSessionEnded = false}) {
     if (sessionId == null &&
         status.value == CallStatus.idle &&
         !_orchestrator.webrtcService.hasActiveResources &&
@@ -519,18 +551,24 @@ class CallSessionController extends GetxController with WidgetsBindingObserver {
         ringingTimer == null) {
       return;
     }
+    if (_isCleaningUp && sessionId == null && !_orchestrator.webrtcService.hasActiveResources) {
+      return;
+    }
     _isCleaningUp = true;
+    final int gen = ++_cleanupGen;
     final sid = sessionId;
     final statusName = status.value.name;
 
     AudioDebugLogger.instance.logAsync(
       'CallSession',
       'cleanUp',
-      extra: {'sessionId': sid, 'status': statusName},
+      extra: {'sessionId': sid, 'status': statusName, 'markEnded': markSessionEnded},
     );
     CallkitService.resetAcceptedFlags();
     if (sid != null && sid > 0) {
-      SharedPrefs.setBool('session_ended_$sid', true);
+      if (markSessionEnded) {
+        SharedPrefs.setBool('session_ended_$sid', true);
+      }
       LocalNotificationService.cancelOngoingCallNotification(sid);
       SharedPrefs.remove('active_call_started_at_$sid');
       CallkitService.endCall(sid.toString());
@@ -542,7 +580,7 @@ class CallSessionController extends GetxController with WidgetsBindingObserver {
     ringingTimer?.cancel();
     ringingTimer = null;
     durationSeconds.value = 0;
-    FloatingCallBubble.dismiss();
+    FloatingCallBubble.dismiss(stopForegroundService: false);
 
     // Clear session identifiers immediately so no late WebSocket/UI events re-bind
     _orchestrator.isMuted.value = false;
@@ -560,25 +598,37 @@ class CallSessionController extends GetxController with WidgetsBindingObserver {
     isLiveCall = false;
     if (isCallScreenVisible) isCallScreenVisible = false;
     callStartedAt = null;
+    status.value = CallStatus.idle;
 
-    // Ordered async hardware teardown: stop ringtone -> dispose WebRTC (releases src=7 mic & resets route) -> stop FGS -> mark idle
+    // Ordered async hardware teardown: stop ringtone -> dispose WebRTC -> stop FGS (only if no newer session started)
     unawaited(() async {
       try {
         await stopRingtone();
+        if (gen != _cleanupGen) return;
         await _orchestrator.webrtcService.dispose(fallbackSessionId: sid);
-        await ForegroundTaskService.stopService();
-      } catch (e) {
-        Logger.e('CallSessionController: Error during async cleanUp -> $e');
-      } finally {
-        final startedNewSession = sessionId != null ||
+        final startedNewSession = gen != _cleanupGen ||
+            sessionId != null ||
             isAcceptedLocally ||
             CallkitService.isHandlingAcceptedCall ||
             status.value == CallStatus.ringing ||
             status.value == CallStatus.dialing;
         if (!startedNewSession) {
-          status.value = CallStatus.idle;
+          await ForegroundTaskService.stopService();
         }
-        _isCleaningUp = false;
+      } catch (e) {
+        Logger.e('CallSessionController: Error during async cleanUp -> $e');
+      } finally {
+        if (gen == _cleanupGen) {
+          final startedNewSession = sessionId != null ||
+              isAcceptedLocally ||
+              CallkitService.isHandlingAcceptedCall ||
+              status.value == CallStatus.ringing ||
+              status.value == CallStatus.dialing;
+          if (!startedNewSession) {
+            status.value = CallStatus.idle;
+          }
+          _isCleaningUp = false;
+        }
       }
     }());
   }
@@ -591,10 +641,10 @@ class CallSessionController extends GetxController with WidgetsBindingObserver {
       extra: {'callStatus': status.value.name, 'sessionId': sessionId},
     );
     if (state == AppLifecycleState.paused ||
-        state == AppLifecycleState.inactive ||
         state == AppLifecycleState.hidden) {
-      if (status.value == CallStatus.ongoing) {
-        showOngoingNotification();
+      if (state == AppLifecycleState.paused &&
+          status.value == CallStatus.ongoing) {
+        showOngoingNotification(allowStart: false);
       }
       final ctx = Get.context;
       if (ctx == null) return;
@@ -608,9 +658,16 @@ class CallSessionController extends GetxController with WidgetsBindingObserver {
           consumerName!,
           consumerImage ?? "",
           shouldPop: false,
+          allowStartForegroundService: false,
         );
       }
     } else if (state == AppLifecycleState.resumed) {
+      if (status.value == CallStatus.ongoing) {
+        if (ForegroundTaskService.lastStartFailed) {
+          unawaited(showOngoingNotification());
+        }
+        unawaited(_orchestrator.webrtcService.reconcileAudioAfterResume());
+      }
       if (CallkitService.isHandlingAcceptedCall || _orchestrator.webrtc.isAccepting) {
         return;
       }
@@ -629,6 +686,7 @@ class CallSessionController extends GetxController with WidgetsBindingObserver {
     String name,
     String image, {
     bool shouldPop = true,
+    bool allowStartForegroundService = true,
   }) {
     if (_orchestrator.isEndingCall) return;
     if (sessionId == null ||
@@ -652,6 +710,7 @@ class CallSessionController extends GetxController with WidgetsBindingObserver {
       imageUrl: image,
       startedAt: status.value == CallStatus.ongoing ? startStr : null,
       status: status.value.name,
+      allowStartForegroundService: allowStartForegroundService,
       onTap: () {
         FloatingCallBubble.dismiss(stopForegroundService: false);
         if (status.value != CallStatus.ringing) {

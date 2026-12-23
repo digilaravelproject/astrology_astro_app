@@ -234,10 +234,11 @@ class SplashController extends GetxController {
     DashboardController.markColdBootChecked();
     Get.offAllNamed(AppRoutes.callScreen);
 
-    // Only run accept API if CallkitService is NOT already handling the accept!
-    if (!CallkitService.isHandlingAcceptedCall && CallkitService.lastAcceptedSessionId != intent.sessionId.toString()) {
+    // Only run accept API if CallkitService has NOT already started accepting this session!
+    if (CallkitService.startedAcceptSessionId != intent.sessionId.toString()) {
       CallkitService.isHandlingAcceptedCall = true;
       CallkitService.lastAcceptedSessionId = intent.sessionId.toString();
+      CallkitService.startedAcceptSessionId = intent.sessionId.toString();
       Future(() async {
         try {
           await SoundVibrationService().stopRingtone();

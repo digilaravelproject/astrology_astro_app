@@ -76,6 +76,7 @@ class _FakePermissionGateway implements AppPermissionGateway {
 void main() {
   tearDown(() {
     AppPermissionService.setGatewayForTesting(null);
+    AppPermissionService.resetBluetoothPromptFlagForTesting();
   });
 
   group('AppPermissionService (astro_astrologer)', () {
@@ -220,6 +221,82 @@ void main() {
       );
       expect(errResult.failed, isTrue);
       expect(errResult.allGranted, isFalse);
+    });
+
+    test('requestBluetoothConnectIfNeeded prompts only once when BT device present and btPerm false', () async {
+      final gw = _FakePermissionGateway(
+        granted: {Permission.bluetoothConnect: false},
+        requestResult: {Permission.bluetoothConnect: PermissionStatus.granted},
+      );
+      AppPermissionService.setGatewayForTesting(gw);
+
+      // No BT device -> no prompt
+      expect(
+        await AppPermissionService.requestBluetoothConnectIfNeeded(
+          audioSnapshot: {
+            'btPerm': false,
+            'outputDevices': ['EARPIECE', 'SPEAKER'],
+          },
+          forceAndroidForTest: true,
+        ),
+        isTrue,
+      );
+      expect(gw.requestCalls, 0);
+
+      // BT device present & btPerm already true -> no prompt
+      expect(
+        await AppPermissionService.requestBluetoothConnectIfNeeded(
+          audioSnapshot: {
+            'btPerm': true,
+            'outputDevices': ['EARPIECE', 'SPEAKER', 'BT_SCO'],
+          },
+          forceAndroidForTest: true,
+        ),
+        isTrue,
+      );
+      expect(gw.requestCalls, 0);
+
+      // BT device present & btPerm false -> prompts once
+      expect(
+        await AppPermissionService.requestBluetoothConnectIfNeeded(
+          audioSnapshot: {
+            'btPerm': false,
+            'outputDevices': ['EARPIECE', 'SPEAKER', 'BT_SCO'],
+          },
+          forceAndroidForTest: true,
+        ),
+        isTrue,
+      );
+      expect(gw.requestCalls, 1);
+
+      // Second call in same session -> does not re-prompt
+      expect(
+        await AppPermissionService.requestBluetoothConnectIfNeeded(
+          audioSnapshot: {
+            'btPerm': false,
+            'outputDevices': ['BT_SCO'],
+          },
+          forceAndroidForTest: true,
+        ),
+        isFalse,
+      );
+      expect(gw.requestCalls, 1);
+    });
+
+    test('requestBluetoothConnectIfNeeded fails closed on exception', () async {
+      final gw = _FakePermissionGateway(throwOnRequest: true);
+      AppPermissionService.setGatewayForTesting(gw);
+
+      expect(
+        await AppPermissionService.requestBluetoothConnectIfNeeded(
+          audioSnapshot: {
+            'btPerm': false,
+            'outputDevices': ['BT_A2DP'],
+          },
+          forceAndroidForTest: true,
+        ),
+        isFalse,
+      );
     });
   });
 }

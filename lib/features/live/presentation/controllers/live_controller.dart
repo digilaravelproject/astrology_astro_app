@@ -17,8 +17,13 @@ class LiveController extends GetxController {
   RxBool get isLoadingComments => _session.isLoadingComments;
   RxBool get isCreating => _broadcast.isCreating;
 
-  bool get isRoomOpen => _session.isRoomOpen;
-  set isRoomOpen(bool value) => _session.isRoomOpen = value;
+  bool get isRoomOpen =>
+      Get.isRegistered<LiveSessionController>() ? _session.isRoomOpen : false;
+  set isRoomOpen(bool value) {
+    if (Get.isRegistered<LiveSessionController>()) {
+      _session.isRoomOpen = value;
+    }
+  }
 
   // Session & UI delegates
   Future<void> getSessions() => _session.getSessions();

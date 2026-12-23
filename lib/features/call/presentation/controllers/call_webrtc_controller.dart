@@ -9,6 +9,7 @@ import 'package:astro_astrologer/core/services/callkit_service.dart';
 import 'package:astro_astrologer/core/services/local_notification_service.dart';
 import 'package:astro_astrologer/core/services/permissions/app_permission_service.dart';
 import 'package:astro_astrologer/features/live/presentation/controllers/live_controller.dart';
+import 'package:astro_astrologer/features/live/presentation/controllers/live_session_controller.dart';
 import 'package:astro_astrologer/core/enums/session_status_enums.dart';
 import 'package:astro_astrologer/features/chat/presentation/pages/chat_screen.dart';
 import 'call_controller.dart';
@@ -37,13 +38,16 @@ class CallWebRTCController extends GetxController {
       AudioDebugLogger.instance.logAsync('CallWebRTC', 'accept_skip_already_accepting', extra: {'sessionId': currentSid});
       return false;
     }
-    if (_orchestrator.status.value == CallStatus.ongoing && _orchestrator.webrtcService.peerConnection != null) {
-      debugPrint('[CallWebRTCController] Call is already ongoing and WebRTC active. Skipping redundant acceptCall.');
+    if (_orchestrator.status.value == CallStatus.ongoing &&
+        _orchestrator.webrtcService.peerConnection != null &&
+        _orchestrator.webrtcService.pcSessionId == currentSid) {
+      debugPrint('[CallWebRTCController] Call is already ongoing and WebRTC active for session $currentSid. Skipping redundant acceptCall.');
       AudioDebugLogger.instance.logAsync('CallWebRTC', 'accept_skip_already_ongoing', extra: {'sessionId': currentSid});
       return true;
     }
     _orchestrator.webrtcService.activeSessionId = currentSid;
     isAccepting = true;
+    String stage = 'permission';
     try {
       final hasMicPermission =
           await AppPermissionService.ensureMicrophonePermission();
@@ -53,6 +57,7 @@ class CallWebRTCController extends GetxController {
         return false;
       }
 
+      stage = 'prep';
       _orchestrator.session.isSummaryShown = false;
       await _orchestrator.session.stopRingtone();
       if (!CallkitService.isHandlingAcceptedCall) {
@@ -92,11 +97,13 @@ class CallWebRTCController extends GetxController {
       // Give LiveRoomScreen time to stop the LiveKit mic hardware when live call
       // or when a live room is currently open. Normal idle incoming calls connect immediately.
       final bool isLiveRoomOpen = Get.isRegistered<LiveController>() &&
+          Get.isRegistered<LiveSessionController>() &&
           Get.find<LiveController>().isRoomOpen;
       if (_orchestrator.session.isLiveCall || isLiveRoomOpen) {
         await Future.delayed(const Duration(milliseconds: 800));
       }
 
+      stage = 'webrtc_accept_offer';
       AudioDebugLogger.instance.logAsync('CallWebRTC', 'accept_offer_start', extra: {'sessionId': _orchestrator.sessionId});
       final answerDescription = await _orchestrator.webrtcService.acceptOffer(_orchestrator.sessionId!, sdpToUse);
       
@@ -108,6 +115,7 @@ class CallWebRTCController extends GetxController {
         }
       }
 
+      stage = 'api_accept_call';
       final response = await _apiClient.post(
         AppUrls.acceptCall(_orchestrator.sessionId!),
         data: {'answer': answerDescription.sdp},
@@ -115,6 +123,22 @@ class CallWebRTCController extends GetxController {
         showErrorScreen: false,
       );
 
+      // Ignore stale acceptCall responses if this session was already ended or replaced.
+      if (_orchestrator.sessionId != currentSid ||
+          _orchestrator.status.value == CallStatus.idle) {
+        AudioDebugLogger.instance.logAsync(
+          'CallWebRTC',
+          'accept_api_stale_ignored',
+          extra: {
+            'sessionId': currentSid,
+            'activeSid': _orchestrator.sessionId,
+            'ok': response.isSuccess,
+          },
+        );
+        return false;
+      }
+
+      stage = 'post_accept';
       if (response.isSuccess) {
         _orchestrator.session.callStartedAt = DateTime.now();
         final acceptedMillis = DateTime.now().millisecondsSinceEpoch;
@@ -141,8 +165,7 @@ class CallWebRTCController extends GetxController {
         final msg = response.message?.toLowerCase() ?? '';
         if (msg.contains('already accepted') ||
             msg.contains('ongoing') ||
-            msg.contains('in_progress') ||
-            (msg.contains('no longer valid') && _orchestrator.status.value == CallStatus.ongoing)) {
+            msg.contains('in_progress')) {
           debugPrint('[CallWebRTCController] Server reports call accepted/active ($msg). Preserving session.');
           _orchestrator.status.value = CallStatus.ongoing;
           if (_orchestrator.durationSeconds.value == 0) {
@@ -150,40 +173,65 @@ class CallWebRTCController extends GetxController {
           }
           return true;
         }
-        AudioDebugLogger.instance.logAsync('CallWebRTC', 'accept_api_failed', extra: {'sessionId': currentSid, 'msg': response.message});
-        _orchestrator.session.cleanUp();
-        CustomSnackBar.showError('Failed to accept call: ${response.message}');
+        final isTerminalError = msg.contains('no longer valid') ||
+            msg.contains('cancelled') ||
+            msg.contains('ended') ||
+            msg.contains('expired') ||
+            msg.contains('declined');
+        AudioDebugLogger.instance.logAsync('CallWebRTC', 'accept_api_failed', extra: {'sessionId': currentSid, 'msg': response.message, 'terminal': isTerminalError});
+        _orchestrator.session.cleanUp(markSessionEnded: isTerminalError);
+        CustomSnackBar.showError(
+          isTerminalError
+              ? 'Call is no longer available.'
+              : 'Failed to accept call: ${response.message}',
+        );
         return false;
       }
-    } catch (e) {
-      Logger.e('CallWebRTCController: Exception in acceptCall -> $e');
-      AudioDebugLogger.instance.logAsync('CallWebRTC', 'accept_exception', extra: {'sessionId': currentSid, 'err': e.toString()});
-      _orchestrator.session.cleanUp();
-      CustomSnackBar.showError(
-        'Could not start call audio. Please check microphone permission and try again.',
+    } catch (e, st) {
+      Logger.e('CallWebRTCController: Exception in acceptCall (stage=$stage) -> $e');
+      unawaited(
+        AudioDebugLogger.instance.recordNonFatalError(
+          source: 'CallWebRTC',
+          event: 'accept_exception',
+          error: e,
+          stackTrace: st,
+          keys: {
+            'sessionId': currentSid,
+            'stage': stage,
+          },
+        ),
       );
-      if (Get.overlayContext != null || Get.context != null) {
-        showDialog<void>(
-          context: Get.overlayContext ?? Get.context!,
-          builder: (dialogContext) => AlertDialog(
-            title: Text('Call Audio Error'.tr),
-            content: Text(
-              'Could not start call audio. Please check microphone permission and try again.'
-                  .tr,
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.of(dialogContext).pop(),
-                child: Text('OK'.tr),
-              ),
-            ],
-          ),
+      final isStillSameSession = _orchestrator.sessionId == currentSid;
+      if (isStillSameSession) {
+        _orchestrator.session.cleanUp();
+        CustomSnackBar.showError(
+          _friendlyCallErrorMessage(stage: stage, error: e),
         );
       }
       return false;
     } finally {
       isAccepting = false;
     }
+  }
+
+  String _friendlyCallErrorMessage({
+    required String stage,
+    required Object error,
+  }) {
+    final errLower = error.toString().toLowerCase();
+    if (errLower.contains('getusermedia') ||
+        errLower.contains('audiorecord') ||
+        errLower.contains('microphone') ||
+        errLower.contains('notallowederror') ||
+        errLower.contains('notreadableerror') ||
+        errLower.contains('device in use') ||
+        errLower.contains('busy')) {
+      return 'Microphone is currently in use by another app or call. Please close it and try again.';
+    }
+    if (stage == 'api_accept_call') {
+      return 'Could not connect the call. Please check your internet and try again.';
+    }
+    return 'Could not connect call audio. Please try again.';
   }
 
   Future<bool> acceptCallDirect() async {
@@ -252,6 +300,7 @@ class CallWebRTCController extends GetxController {
 
 
   Future<void> endCall() async {
+    if (isEndingCall) return;
     final sId = _orchestrator.sessionId;
     if (sId == null || sId == 0) {
       if (_orchestrator.isCallScreenVisible || Get.currentRoute == '/CallScreen' || Get.currentRoute == '/call-screen' || Get.currentRoute == AppRoutes.callScreen) {
@@ -282,7 +331,7 @@ class CallWebRTCController extends GetxController {
     } finally {
       final wasVisible = _orchestrator.isCallScreenVisible;
       CallkitService.resetAcceptedFlags();
-      _orchestrator.session.cleanUp();
+      _orchestrator.session.cleanUp(markSessionEnded: true);
       if (wasVisible || Get.currentRoute == '/CallScreen' || Get.currentRoute == '/call-screen' || Get.currentRoute == AppRoutes.callScreen) {
         if (Get.isDialogOpen ?? false) Get.back();
         if (Get.previousRoute.isNotEmpty && Get.previousRoute != '/' && Get.previousRoute != AppRoutes.splash) {
@@ -314,7 +363,11 @@ class CallWebRTCController extends GetxController {
   }
 
   Future<bool> checkPendingCall() async {
-    if (isAccepting || _orchestrator.status.value == CallStatus.ongoing) return false;
+    if (CallkitService.isHandlingAcceptedCall ||
+        isAccepting ||
+        _orchestrator.status.value == CallStatus.ongoing) {
+      return false;
+    }
     try {
       final response = await _apiClient.get(
         AppUrls.pendingCallSessions,
@@ -329,12 +382,28 @@ class CallWebRTCController extends GetxController {
           final int newSessionId = int.tryParse(call['id']?.toString() ?? '') ?? 0;
           final caller = call['caller'];
 
+          if (newSessionId <= 0 ||
+              LocalNotificationService.isSessionCancelled(newSessionId.toString()) ||
+              (SharedPrefs.getBool('session_ended_$newSessionId') ?? false)) {
+            return false;
+          }
+
           if ((_orchestrator.status.value == CallStatus.ringing || _orchestrator.status.value == CallStatus.ongoing) && _orchestrator.sessionId == newSessionId) return true;
+
+          if (_orchestrator.status.value == CallStatus.ringing &&
+              _orchestrator.sessionId != null &&
+              _orchestrator.sessionId != newSessionId) {
+            CallkitService.endCall(_orchestrator.sessionId.toString());
+          }
 
           _orchestrator.session.sessionId = newSessionId;
           _orchestrator.session.consumerId = int.tryParse(caller?['id']?.toString() ?? '') ?? 0;
           _orchestrator.session.consumerName = caller?['name']?.toString() ?? 'User';
           _orchestrator.session.consumerImage = caller?['profile_photo']?.toString();
+          final offerSdp = call['offer']?.toString() ?? call['offer_sdp']?.toString();
+          if (offerSdp != null && offerSdp.isNotEmpty) {
+            _orchestrator.session.incomingOfferSdp = offerSdp;
+          }
           _orchestrator.session.isSummaryShown = false;
           _orchestrator.status.value = CallStatus.ringing;
 
@@ -355,7 +424,8 @@ class CallWebRTCController extends GetxController {
   }
 
   Future<void> checkCurrentActiveCallSession({int retries = 0}) async {
-    if (retries == 0 && (_isCheckingCurrentSession || isAccepting)) return;
+    if (CallkitService.isHandlingAcceptedCall || isAccepting) return;
+    if (retries == 0 && _isCheckingCurrentSession) return;
     _isCheckingCurrentSession = true;
     try {
       final response = await _apiClient.get(
@@ -438,6 +508,7 @@ class CallWebRTCController extends GetxController {
             }
             
             if (_orchestrator.webrtcService.peerConnection == null &&
+                !CallkitService.isHandlingAcceptedCall &&
                 !isAccepting &&
                 !_orchestrator.webrtcService.isStreamInitializing) {
               final hasMic = await AppPermissionService.isMicrophoneGranted();
@@ -449,12 +520,21 @@ class CallWebRTCController extends GetxController {
               } else {
                 final offerSdp = session['offer']?.toString() ?? session['offer_sdp']?.toString() ?? session['consumer_sdp']?.toString();
                 if (offerSdp != null && offerSdp.isNotEmpty) {
-                  await _orchestrator.webrtcService.acceptOffer(_orchestrator.sessionId!, offerSdp);
-                  _orchestrator.webrtcService.toggleSpeaker(_orchestrator.isSpeakerOn.value);
+                  try {
+                    await _orchestrator.webrtcService.acceptOffer(_orchestrator.sessionId!, offerSdp);
+                    _orchestrator.webrtcService.toggleSpeaker(_orchestrator.isSpeakerOn.value);
+                  } catch (e) {
+                    Logger.e('CallWebRTCController: Failed to acceptOffer during resume -> $e');
+                  }
                 } else {
                   try {
                     final newOffer = await _orchestrator.webrtcService.createOffer(_orchestrator.sessionId!);
-                    await _apiClient.post(AppUrls.acceptCall(_orchestrator.sessionId!), data: {'answer': newOffer.sdp}, handleError: false, showErrorScreen: false);
+                    await _apiClient.post(
+                      AppUrls.updateSdp(_orchestrator.sessionId!),
+                      data: {'sdp': newOffer.sdp, 'type': 'offer'},
+                      handleError: false,
+                      showErrorScreen: false,
+                    );
                     _orchestrator.webrtcService.toggleSpeaker(_orchestrator.isSpeakerOn.value);
                   } catch (e) {
                     Logger.e('CallWebRTCController: Failed to renegotiate active call session -> $e');

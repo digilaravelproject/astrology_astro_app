@@ -60,6 +60,8 @@ class FloatingCallBubble {
     });
   }
 
+  static bool _taskListenerRegistered = false;
+
   static Future<void> show({
     required BuildContext context,
     required int sessionId,
@@ -68,15 +70,19 @@ class FloatingCallBubble {
     String? startedAt,
     required String status,
     required VoidCallback onTap,
+    bool allowStartForegroundService = true,
   }) async {
     _setupIsolatePort();
 
-    // Listen for foreground task tap events
-    ForegroundTaskService.listenTaskData((data) {
-      if (data is Map && data['action'] == 'tap') {
-        onTapCallback?.call();
-      }
-    });
+    // Listen for foreground task tap events (register once)
+    if (!_taskListenerRegistered) {
+      _taskListenerRegistered = true;
+      ForegroundTaskService.listenTaskData((data) {
+        if (data is Map && data['action'] == 'tap') {
+          onTapCallback?.call();
+        }
+      });
+    }
     if (_isActive.value && FloatingCallBubble.sessionId == sessionId) {
       callStatus.value = status;
       _syncData();
@@ -106,6 +112,7 @@ class FloatingCallBubble {
           title: 'Active Call with $name',
           type: 'Call',
           startedAt: startedAtDate,
+          allowStart: allowStartForegroundService,
         );
       }
 

@@ -201,4 +201,211 @@ void main() {
     expect(formatted, contains('recs=[src=7(sid=101,dev=15)]'));
     expect(formatted, contains('reset=skipped_external_comm_playback(1)'));
   });
+
+  test('recordNonFatalError logs event, recent tail, and forwards error/keys to Crashlytics', () async {
+    final crashLogs = <String>[];
+    final recordedErrors = <Map<String, dynamic>>[];
+
+    final logger = AudioDebugLogger.createForTest(
+      appTag: 'astro_astrologer_test',
+      logDirectoryProvider: () async => tempDir,
+      snapshotProvider: () async => {
+        'mode': 3,
+        'modeName': 'MODE_IN_COMMUNICATION',
+        'voiceCallVol': 6,
+        'voiceCallMax': 7,
+        'musicVol': 10,
+        'musicMax': 15,
+        'ringVol': 5,
+        'ringMax': 7,
+        'isSpeakerphoneOn': false,
+        'isBluetoothScoOn': false,
+        'isWiredHeadsetOn': false,
+        'isMicrophoneMute': false,
+        'isCallAudioActive': false,
+        'hasAudioFocusRequest': false,
+        'volumeControlStream': 0,
+        'communicationDevice': 'EARPIECE(1):Phone',
+        'outputDevices': ['EARPIECE', 'SPEAKER'],
+      },
+      crashlyticsLogSink: crashLogs.add,
+      crashlyticsErrorSink: (error, stack, {reason, keys}) async {
+        recordedErrors.add({
+          'error': error.toString(),
+          'reason': reason,
+          'keys': keys,
+        });
+      },
+    );
+
+    await logger.recordNonFatalError(
+      source: 'CallWebRTC',
+      event: 'accept_exception',
+      error: Exception('getUserMedia failed: device busy'),
+      keys: {'sessionId': 851, 'stage': 'webrtc_accept_offer'},
+    );
+
+    expect(crashLogs.any((l) => l.contains('[CallWebRTC] accept_exception')), isTrue);
+    expect(crashLogs.any((l) => l.contains('ERROR_TAIL_START')), isTrue);
+    expect(recordedErrors.length, 1);
+    expect(recordedErrors.first['error'], contains('getUserMedia failed'));
+    expect(recordedErrors.first['reason'], 'CallWebRTC: accept_exception');
+    expect(recordedErrors.first['keys']['sessionId'], 851);
+    expect(recordedErrors.first['keys']['stage'], 'webrtc_accept_offer');
+  });
+
+  test('watchdog skips false Crashlytics error when MODE_IN_COMMUNICATION pre-existed and session fully released', () async {
+    final crashLogs = <String>[];
+    final recordedErrors = <String>[];
+
+    final logger = AudioDebugLogger.createForTest(
+      appTag: 'astro_astrologer_test',
+      logDirectoryProvider: () async => tempDir,
+      snapshotProvider: () async => {
+        'mode': 3,
+        'modeName': 'MODE_IN_COMMUNICATION',
+        'voiceCallVol': 9,
+        'voiceCallMax': 11,
+        'musicVol': 12,
+        'musicMax': 15,
+        'ringVol': 15,
+        'ringMax': 15,
+        'isSpeakerphoneOn': true,
+        'isBluetoothScoOn': false,
+        'isWiredHeadsetOn': false,
+        'isMicrophoneMute': false,
+        'isCallAudioActive': false,
+        'hasAudioFocusRequest': false,
+        'volumeControlStream': -2147483648,
+        'communicationDevice': 'SPEAKER(2):23027RAD4I',
+        'outputDevices': ['EARPIECE', 'SPEAKER'],
+        'activeCommPlaybackCount': 0,
+        'activePlaybackCount': 0,
+        'activeRecordings': const <String>[],
+      },
+      crashlyticsLogSink: crashLogs.add,
+      crashlyticsErrorSink: (error, stack, {reason, keys}) async {
+        recordedErrors.add(reason ?? error.toString());
+      },
+    );
+
+    logger.setInitialStateForTest(modeWasInCommunication: true);
+    final triggered = await logger.verifyPostSessionAudioState(
+      sessionType: 'call',
+      sessionId: '850',
+    );
+
+    expect(triggered, isFalse);
+    expect(recordedErrors, isEmpty);
+    expect(crashLogs.any((l) => l.contains('external_comm_mode_held')), isTrue);
+  });
+
+  test('formatSnapshot renders headless cleanly without snapErr noise', () {
+    expect(AudioDebugLogger.formatSnapshot({'headless': true}), 'snap=headless');
+  });
+
+  test('watchdog skips false Crashlytics error when own recorder released and mid-call external recorder remains', () async {
+    final crashLogs = <String>[];
+    final recordedErrors = <String>[];
+
+    final logger = AudioDebugLogger.createForTest(
+      appTag: 'astro_astrologer_test',
+      logDirectoryProvider: () async => tempDir,
+      snapshotProvider: () async => {
+        'mode': 3,
+        'modeName': 'MODE_IN_COMMUNICATION',
+        'voiceCallVol': 9,
+        'voiceCallMax': 11,
+        'musicVol': 12,
+        'musicMax': 15,
+        'ringVol': 15,
+        'ringMax': 15,
+        'isSpeakerphoneOn': true,
+        'isBluetoothScoOn': false,
+        'isWiredHeadsetOn': false,
+        'isMicrophoneMute': false,
+        'isCallAudioActive': false,
+        'hasAudioFocusRequest': false,
+        'volumeControlStream': -2147483648,
+        'communicationDevice': 'SPEAKER(2):23027RAD4I',
+        'outputDevices': ['EARPIECE', 'SPEAKER'],
+        'activeCommPlaybackCount': 0,
+        'activePlaybackCount': 0,
+        'activeRecordings': ['src=7(sid=51665,dev=15,sil=false)'],
+      },
+      crashlyticsLogSink: crashLogs.add,
+      crashlyticsErrorSink: (error, stack, {reason, keys}) async {
+        recordedErrors.add(reason ?? error.toString());
+      },
+    );
+
+    await logger.logEvent(
+      'WebRTCService',
+      'dispose_start',
+      captureSnapshot: false,
+      preCapturedSnapshot: {
+        'mode': 3,
+        'modeName': 'MODE_IN_COMMUNICATION',
+        'activeRecordings': [
+          'src=7(sid=51657,dev=15,sil=true)',
+          'src=7(sid=51665,dev=15,sil=false)',
+        ],
+      },
+    );
+
+    final triggered = await logger.verifyPostSessionAudioState(
+      sessionType: 'call',
+      sessionId: '859',
+    );
+
+    expect(triggered, isFalse);
+    expect(recordedErrors, isEmpty);
+    expect(crashLogs.any((l) => l.contains('external_or_orphan_recorder')), isTrue);
+    expect(crashLogs.any((l) => l.contains('releasedSids=51657')), isTrue);
+    expect(crashLogs.any((l) => l.contains('remainingSids=51665')), isTrue);
+  });
+
+  test('watchdog still reports Crashlytics error when own recorder from dispose_start leaks', () async {
+    final recordedErrors = <String>[];
+
+    final logger = AudioDebugLogger.createForTest(
+      appTag: 'astro_astrologer_test',
+      logDirectoryProvider: () async => tempDir,
+      snapshotProvider: () async => {
+        'mode': 3,
+        'modeName': 'MODE_IN_COMMUNICATION',
+        'voiceCallVol': 9,
+        'voiceCallMax': 11,
+        'musicVol': 12,
+        'musicMax': 15,
+        'ringVol': 15,
+        'ringMax': 15,
+        'isSpeakerphoneOn': true,
+        'isBluetoothScoOn': false,
+        'isWiredHeadsetOn': false,
+        'isMicrophoneMute': false,
+        'isCallAudioActive': false,
+        'hasAudioFocusRequest': false,
+        'volumeControlStream': -2147483648,
+        'communicationDevice': 'SPEAKER(2):23027RAD4I',
+        'outputDevices': ['EARPIECE', 'SPEAKER'],
+        'activeCommPlaybackCount': 0,
+        'activePlaybackCount': 0,
+        'activeRecordings': ['src=7(sid=51657,dev=15,sil=false)'],
+      },
+      crashlyticsLogSink: (_) {},
+      crashlyticsErrorSink: (error, stack, {reason, keys}) async {
+        recordedErrors.add(reason ?? error.toString());
+      },
+    );
+
+    logger.setPreDisposeRecsForTest(['51657']);
+    final triggered = await logger.verifyPostSessionAudioState(
+      sessionType: 'call',
+      sessionId: '860',
+    );
+
+    expect(triggered, isTrue);
+    expect(recordedErrors.length, 1);
+  });
 }

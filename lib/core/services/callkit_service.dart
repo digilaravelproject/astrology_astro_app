@@ -28,6 +28,7 @@ import 'package:astro_astrologer/core/services/diagnostics/audio_debug_logger.da
 
 class CallkitService {
   static String? lastAcceptedSessionId;
+  static String? startedAcceptSessionId;
   static bool isHandlingAcceptedCall = false;
   static bool isHandlingAcceptedChat = false;
   static int? pendingAcceptedSessionId;
@@ -41,6 +42,7 @@ class CallkitService {
   static void resetAcceptedFlags() {
     isHandlingAcceptedCall = false;
     isHandlingAcceptedChat = false;
+    startedAcceptSessionId = null;
     pendingAcceptedSessionId = null;
     pendingAcceptedCallerName = null;
     pendingAcceptedCallerAvatar = null;
@@ -226,6 +228,7 @@ class CallkitService {
               ctrl.session.startCallTimer();
               pendingAcceptedSessionId = sId;
               lastAcceptedSessionId = sId.toString();
+              startedAcceptSessionId = sId.toString();
             }
             ctrl.consumerName = cleanName;
             pendingAcceptedCallerName = cleanName;
@@ -280,10 +283,30 @@ class CallkitService {
 
                 if (!success) {
                   resetAcceptedFlags();
+                  if ((ctrl.isCallScreenVisible ||
+                          Get.currentRoute == AppRoutes.callScreen ||
+                          Get.currentRoute.toLowerCase().contains('call')) &&
+                      ctrl.status.value != CallStatus.ongoing) {
+                    if (Get.key.currentState?.canPop() ?? false) {
+                      Get.back();
+                    } else {
+                      Get.offAllNamed(RouteHelper.getDashboardRoute());
+                    }
+                  }
                 }
               } catch (e) {
                 debugPrint('CallKit: Exception during acceptCall: $e');
                 resetAcceptedFlags();
+                if ((ctrl.isCallScreenVisible ||
+                        Get.currentRoute == AppRoutes.callScreen ||
+                        Get.currentRoute.toLowerCase().contains('call')) &&
+                    ctrl.status.value != CallStatus.ongoing) {
+                  if (Get.key.currentState?.canPop() ?? false) {
+                    Get.back();
+                  } else {
+                    Get.offAllNamed(RouteHelper.getDashboardRoute());
+                  }
+                }
               }
             });
           } else if (payload.startsWith('chat_')) {
@@ -487,13 +510,22 @@ class CallkitService {
 
         case CallEventActionCallTimeout():
           debugPrint('CallKit: Call Timeout');
-          if (isHandlingAcceptedCall || (Get.isRegistered<CallController>() && Get.find<CallController>().status.value == CallStatus.ongoing)) {
+          final timeoutId = event.id;
+          final activeCtrl = Get.isRegistered<CallController>() ? Get.find<CallController>() : null;
+          if (activeCtrl != null &&
+              activeCtrl.sessionId != null &&
+              timeoutId.isNotEmpty &&
+              timeoutId != activeCtrl.sessionId.toString()) {
+            debugPrint('CallKit: Ignoring timeout for stale session $timeoutId (active=${activeCtrl.sessionId})');
+            break;
+          }
+          if (isHandlingAcceptedCall || (activeCtrl != null && activeCtrl.status.value == CallStatus.ongoing)) {
             debugPrint('CallKit: Call is currently ongoing in app. Ignoring CallKit CallTimeout event.');
             break;
           }
           resetAcceptedFlags();
-          if (Get.isRegistered<CallController>()) {
-            Get.find<CallController>().cleanUp();
+          if (activeCtrl != null) {
+            activeCtrl.cleanUp();
           }
           break;
 

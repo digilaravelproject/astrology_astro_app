@@ -76,6 +76,8 @@ class NativeAudioRouter {
     try {
       final raw = await _channel.invokeMapMethod<String, dynamic>('getAudioStateSnapshot');
       return raw ?? const {};
+    } on MissingPluginException {
+      return const {'headless': true};
     } catch (e) {
       return {'snapshotError': e.toString()};
     }

@@ -200,15 +200,38 @@ class FCMNotificationService {
             type?.toLowerCase() == 'call_cancelled' ||
             type?.toLowerCase() == 'chat_rejected' ||
             type?.toLowerCase() == 'call_rejected') {
+          final lowerType = (type ?? '').toLowerCase();
+          final isChatOnly = lowerType.startsWith('chat_') && !title.toLowerCase().contains('call');
+          final isCallEvent = !isChatOnly && (
+              lowerType.startsWith('call_') ||
+              lowerType == 'session_ended' ||
+              title.toLowerCase().contains('call') ||
+              reason == 'cancelled' ||
+              reason == 'rejected');
           LocalNotificationService.markSessionCancelled(parsedSessionId.toString());
-          CallkitService.endCall(parsedSessionId.toString());
+          if (parsedSessionId > 0) {
+            CallkitService.endCall(parsedSessionId.toString());
+          }
           LocalNotificationService.cancelOngoingLiveNotification(parsedSessionId);
+          if (isChatOnly) {
+            FloatingChatBubble.dismiss(stopForegroundService: false);
+            return;
+          }
           LocalNotificationService.cancelOngoingCallNotification(parsedSessionId);
-          FloatingChatBubble.dismiss(stopForegroundService: true);
-          FloatingCallBubble.dismiss(stopForegroundService: true);
-          try { ForegroundTaskService.stopService(); } catch (_) {}
-          if (Get.isRegistered<CallController>()) {
-            Get.find<CallController>().session.handleCallDismissed(reason ?? 'cancelled');
+          final activeCallSid = Get.isRegistered<CallController>()
+              ? Get.find<CallController>().sessionId
+              : null;
+          final matchesActiveCall = activeCallSid == null ||
+              (parsedSessionId > 0 && parsedSessionId == activeCallSid);
+          if (isCallEvent && matchesActiveCall) {
+            FloatingCallBubble.dismiss(stopForegroundService: true);
+            try { ForegroundTaskService.stopService(); } catch (_) {}
+            if (Get.isRegistered<CallController>()) {
+              Get.find<CallController>().session.handleCallDismissed(
+                reason ?? 'cancelled',
+                expectedSessionId: parsedSessionId > 0 ? parsedSessionId : null,
+              );
+            }
           }
           return;
         } else if (title.contains('Call Ended') ||
@@ -219,15 +242,21 @@ class FCMNotificationService {
           LocalNotificationService.markSessionCancelled(parsedSessionId.toString());
           if (parsedSessionId > 0) {
             SharedPrefs.setBool('session_ended_$parsedSessionId', true);
+            CallkitService.endCall(parsedSessionId.toString());
           }
-          CallkitService.endCall(parsedSessionId.toString());
           LocalNotificationService.cancelOngoingLiveNotification(parsedSessionId);
           LocalNotificationService.cancelOngoingCallNotification(parsedSessionId);
-          FloatingChatBubble.dismiss(stopForegroundService: true);
-          FloatingCallBubble.dismiss(stopForegroundService: true);
-          try { ForegroundTaskService.stopService(); } catch (_) {}
-          if (Get.isRegistered<CallController>()) {
-            Get.find<CallController>().session.handleCallEnded(message.data);
+          final activeCallSid = Get.isRegistered<CallController>()
+              ? Get.find<CallController>().sessionId
+              : null;
+          final matchesActiveCall = activeCallSid == null ||
+              (parsedSessionId > 0 && parsedSessionId == activeCallSid);
+          if (matchesActiveCall) {
+            FloatingCallBubble.dismiss(stopForegroundService: true);
+            try { ForegroundTaskService.stopService(); } catch (_) {}
+            if (Get.isRegistered<CallController>()) {
+              Get.find<CallController>().session.handleCallEnded(message.data);
+            }
           }
           return;
         } else if (type == 'PACKAGE_EXHAUSTED' || type == 'package') {

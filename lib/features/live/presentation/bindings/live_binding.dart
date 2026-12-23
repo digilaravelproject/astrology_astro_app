@@ -14,43 +14,55 @@ class LiveBinding extends Bindings {
     // Data Source
     Get.lazyPut<LiveRemoteDataSource>(
       () => LiveRemoteDataSource(Get.find<ApiClient>()),
+      fenix: true,
     );
 
     // Repository
     Get.lazyPut<LiveRepository>(
       () => LiveRepositoryImpl(Get.find<LiveRemoteDataSource>()),
+      fenix: true,
     );
 
     // Use Cases
     Get.lazyPut<GetLiveSessionsUseCase>(
       () => GetLiveSessionsUseCase(Get.find<LiveRepository>()),
+      fenix: true,
     );
     Get.lazyPut<GetCurrentLiveSessionUseCase>(
       () => GetCurrentLiveSessionUseCase(Get.find<LiveRepository>()),
+      fenix: true,
     );
     Get.lazyPut<CreateLiveSessionUseCase>(
       () => CreateLiveSessionUseCase(Get.find<LiveRepository>()),
+      fenix: true,
     );
     Get.lazyPut<DeleteLiveSessionUseCase>(
       () => DeleteLiveSessionUseCase(Get.find<LiveRepository>()),
+      fenix: true,
     );
     Get.lazyPut<StartLiveSessionUseCase>(
       () => StartLiveSessionUseCase(Get.find<LiveRepository>()),
+      fenix: true,
     );
     Get.lazyPut<StopLiveSessionUseCase>(
       () => StopLiveSessionUseCase(Get.find<LiveRepository>()),
+      fenix: true,
     );
     Get.lazyPut<UpdateLiveSessionUseCase>(
       () => UpdateLiveSessionUseCase(Get.find<LiveRepository>()),
+      fenix: true,
     );
     Get.lazyPut<StartBroadcastUseCase>(
       () => StartBroadcastUseCase(Get.find<LiveRepository>()),
+      fenix: true,
     );
     Get.lazyPut<StopBroadcastUseCase>(
       () => StopBroadcastUseCase(Get.find<LiveRepository>()),
+      fenix: true,
     );
     Get.lazyPut<GetLiveCommentsUseCase>(
       () => GetLiveCommentsUseCase(Get.find<LiveRepository>()),
+      fenix: true,
     );
 
     // Sub-Controllers
@@ -60,6 +72,7 @@ class LiveBinding extends Bindings {
         Get.find<GetCurrentLiveSessionUseCase>(),
         Get.find<GetLiveCommentsUseCase>(),
       ),
+      fenix: true,
     );
 
     Get.lazyPut<LiveBroadcastController>(
@@ -72,11 +85,13 @@ class LiveBinding extends Bindings {
         Get.find<StartBroadcastUseCase>(),
         Get.find<StopBroadcastUseCase>(),
       ),
+      fenix: true,
     );
 
     // Orchestrator
     Get.lazyPut<LiveController>(
       () => LiveController(),
+      fenix: true,
     );
   }
 }

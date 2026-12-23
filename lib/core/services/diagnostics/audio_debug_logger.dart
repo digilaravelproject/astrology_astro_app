@@ -83,7 +83,27 @@ class AudioDebugLogger {
   String _deviceHeader = 'Header: uninitialized';
   bool _initialized = false;
   bool _listenerRegistered = false;
+  bool _initialModeWasInCommunication = false;
   final Set<String> _initialRecSessionIds = <String>{};
+  final Set<String> _preDisposeRecSessionIds = <String>{};
+
+  @visibleForTesting
+  void setInitialStateForTest({
+    bool modeWasInCommunication = false,
+    Iterable<String> recSessionIds = const <String>[],
+  }) {
+    _initialModeWasInCommunication = modeWasInCommunication;
+    _initialRecSessionIds
+      ..clear()
+      ..addAll(recSessionIds);
+  }
+
+  @visibleForTesting
+  void setPreDisposeRecsForTest(Iterable<String> recSessionIds) {
+    _preDisposeRecSessionIds
+      ..clear()
+      ..addAll(recSessionIds);
+  }
 
   static final RegExp _recSessionIdRegex = RegExp(r'sid=(\d+)');
 
@@ -147,6 +167,11 @@ class AudioDebugLogger {
 
     final initSnapshot = Platform.isAndroid ? await _snapshotProvider() : null;
     if (initSnapshot != null) {
+      final initMode = initSnapshot['mode'];
+      final initModeName = initSnapshot['modeName']?.toString() ?? '';
+      _initialModeWasInCommunication =
+          initMode == _androidModeInCommunication ||
+              initModeName == 'MODE_IN_COMMUNICATION';
       _initialRecSessionIds
         ..clear()
         ..addAll(_extractRecSessionIds(initSnapshot));
@@ -255,6 +280,19 @@ class AudioDebugLogger {
       Map<String, dynamic>? snapshot = preCapturedSnapshot;
       if (snapshot == null && captureSnapshot) {
         snapshot = await _snapshotProvider();
+      }
+
+      if (source == 'WebRTCService' && event == 'initLocalStream_start') {
+        _preDisposeRecSessionIds.clear();
+      } else if (source == 'WebRTCService' &&
+          event == 'dispose_start' &&
+          snapshot != null &&
+          snapshot['headless'] != true &&
+          !snapshot.containsKey('snapshotError') &&
+          snapshot.containsKey('activeRecordings')) {
+        _preDisposeRecSessionIds
+          ..clear()
+          ..addAll(_extractRecSessionIds(snapshot));
       }
 
       final line = formatLogLine(
@@ -391,8 +429,64 @@ class AudioDebugLogger {
             'preExistingSids': currentRecIds.join(','),
           },
         );
+        _preDisposeRecSessionIds.clear();
         return false;
       }
+
+      // If another app (e.g. Google Meet) already held MODE_IN_COMMUNICATION at AppInit
+      // and our own session fully released playback, recording, focus, and call audio,
+      // Android will not allow us to clear the other app's mode.
+      final activeCommPlay = (snapshot['activeCommPlaybackCount'] as int?) ?? 0;
+      final recs = snapshot['activeRecordings'];
+      final hasRecs = recs is List && recs.isNotEmpty;
+      final callActive = snapshot['isCallAudioActive'] == true;
+      final focusHeld = snapshot['hasAudioFocusRequest'] == true;
+
+      // If our own recorder(s) present at dispose_start are now gone and playback/call/focus
+      // are all released, any remaining recording session belongs to an external app (e.g. Meet).
+      final releasedRecIds = _preDisposeRecSessionIds.difference(currentRecIds);
+      if (currentRecIds.isNotEmpty &&
+          releasedRecIds.isNotEmpty &&
+          activeCommPlay == 0 &&
+          !callActive &&
+          !focusHeld) {
+        await logEvent(
+          'Watchdog',
+          'external_or_orphan_recorder',
+          captureSnapshot: false,
+          preCapturedSnapshot: snapshot,
+          extra: {
+            'sessionType': sessionType,
+            if (sessionId != null) 'sessionId': sessionId,
+            'releasedSids': releasedRecIds.join(','),
+            'remainingSids': currentRecIds.join(','),
+          },
+        );
+        _preDisposeRecSessionIds.clear();
+        return false;
+      }
+
+      if (_initialModeWasInCommunication &&
+          activeCommPlay == 0 &&
+          !hasRecs &&
+          !callActive &&
+          !focusHeld) {
+        await logEvent(
+          'Watchdog',
+          'external_comm_mode_held',
+          captureSnapshot: false,
+          preCapturedSnapshot: snapshot,
+          extra: {
+            'sessionType': sessionType,
+            if (sessionId != null) 'sessionId': sessionId,
+            'preExistingMode': true,
+          },
+        );
+        _preDisposeRecSessionIds.clear();
+        return false;
+      }
+
+      _preDisposeRecSessionIds.clear();
 
       final recentTail = _recentLines.toList().reversed.take(25).toList().reversed.join('\n');
       final reason =
@@ -414,10 +508,43 @@ class AudioDebugLogger {
       );
       return true;
     }
+    _preDisposeRecSessionIds.clear();
     return false;
   }
 
   Future<void> flush() => _writeChain;
+
+  /// Records a non-fatal exception with recent audio breadcrumbs so exact
+  /// runtime failures (e.g. WebRTC/mic-busy/API errors) appear in Crashlytics.
+  Future<void> recordNonFatalError({
+    required String source,
+    required String event,
+    required Object error,
+    StackTrace? stackTrace,
+    Map<String, Object>? keys,
+  }) async {
+    try {
+      await logEvent(
+        source,
+        event,
+        extra: {
+          'err': error.toString(),
+          if (keys != null) ...keys,
+        },
+      );
+      final recentTail =
+          _recentLines.toList().reversed.take(25).toList().reversed.join('\n');
+      _crashlyticsLogSink('ERROR_TAIL_START\n$recentTail\nERROR_TAIL_END');
+      await _crashlyticsErrorSink(
+        error,
+        stackTrace ?? StackTrace.current,
+        reason: '$source: $event',
+        keys: keys,
+      );
+    } catch (e) {
+      debugPrint('[AudioDebugLogger] recordNonFatalError error: $e');
+    }
+  }
 
   @visibleForTesting
   Future<File?> getLogFileForTest() async {
@@ -491,6 +618,7 @@ class AudioDebugLogger {
 
   static String formatSnapshot(Map<String, dynamic> s) {
     if (s.isEmpty) return 'snap=empty';
+    if (s['headless'] == true) return 'snap=headless';
     if (s.containsKey('snapshotError')) return 'snapErr=${s['snapshotError']}';
 
     final modeName = s['modeName'] ?? s['mode'];

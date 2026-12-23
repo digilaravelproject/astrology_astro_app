@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
@@ -39,6 +40,8 @@ class MainActivity : FlutterActivity() {
     private val mainExecutor = Executor { command -> mainHandler.post(command) }
     private var pendingResetRunnable: Runnable? = null
     private var pendingRouteVerifyRunnable: Runnable? = null
+    private var pendingFocusBtRetryRunnable: Runnable? = null
+    private var audioDeviceCallback: AudioDeviceCallback? = null
     private var resetVerifyAttempt = 0
     private var commDeviceListener: Any? = null
     private var lastConfirmedCommDevice: String? = null
@@ -50,6 +53,9 @@ class MainActivity : FlutterActivity() {
         volumeControlStream = AudioManager.USE_DEFAULT_STREAM_TYPE
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             registerCommDeviceListener()
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            registerAudioDeviceCallback()
         }
         resetAudioIfIdle()
     }
@@ -128,6 +134,20 @@ class MainActivity : FlutterActivity() {
                             Log.d("AudioRouter", "onAudioFocusChange: $focusChange")
                             if (focusChange == AudioManager.AUDIOFOCUS_LOSS) {
                                 audioFocusRequest = null
+                            } else if (focusChange == AudioManager.AUDIOFOCUS_GAIN && isCallAudioActive) {
+                                mainHandler.post {
+                                    if (isCallAudioActive) {
+                                        ensureLocksHeld()
+                                        val targetSpeaker = currentSpeakerTarget
+                                        if (targetSpeaker != null) {
+                                            Log.d("AudioRouter", "AUDIOFOCUS_GAIN while call active; restoring route targetSpeaker=$targetSpeaker")
+                                            setSpeakerphone(audioManager, targetSpeaker, force = false)
+                                            if (!targetSpeaker) {
+                                                scheduleBluetoothRestoreAfterFocusGain(audioManager)
+                                            }
+                                        }
+                                    }
+                                }
                             }
                             emitAudioFocusEvent(focusChange, audioManager)
                         }
@@ -220,8 +240,10 @@ class MainActivity : FlutterActivity() {
                 emitCommDeviceChangedEvent(lastConfirmedCommDevice ?: "null", audioManager)
 
                 // If Android HAL re-asserts speakerphone after call teardown when idle, clear it cleanly
+                // Never interfere if an external SIM/Telecom call (MODE_IN_CALL) is active
                 if (!isCallAudioActive && audioFocusRequest == null &&
                     device?.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER &&
+                    audioManager.mode != AudioManager.MODE_IN_CALL &&
                     !hasActiveCommStreams(audioManager)
                 ) {
                     Log.w("AudioRouter", "Unexpected SPEAKER communicationDevice while idle; re-applying reset")
@@ -280,6 +302,125 @@ class MainActivity : FlutterActivity() {
     private fun cancelPendingRouteVerify() {
         pendingRouteVerifyRunnable?.let { mainHandler.removeCallbacks(it) }
         pendingRouteVerifyRunnable = null
+        pendingFocusBtRetryRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingFocusBtRetryRunnable = null
+    }
+
+    private fun ensureLocksHeld() {
+        try {
+            if (wakeLock?.isHeld != true) {
+                wakeLock?.acquire(2 * 60 * 60 * 1000L)
+                Log.d("AudioRouter", "Re-acquired WakeLock after focus gain")
+            }
+            if (wifiLock?.isHeld != true) {
+                wifiLock?.acquire()
+                Log.d("AudioRouter", "Re-acquired WifiLock after focus gain")
+            }
+        } catch (e: Exception) {
+            Log.w("AudioRouter", "Error ensuring locks held: ${e.message}")
+        }
+    }
+
+    private fun hasConnectedBluetoothAudioDevice(audioManager: AudioManager): Boolean {
+        if (!hasBluetoothConnectPermission()) return false
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any {
+                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                        it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                        it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+                }
+            } else {
+                false
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun scheduleBluetoothRestoreAfterFocusGain(audioManager: AudioManager) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        if (!hasConnectedBluetoothAudioDevice(audioManager)) return
+        val currentCommType = audioManager.communicationDevice?.type
+        if (currentCommType == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+            currentCommType == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+            currentCommType == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+            currentCommType == AudioDeviceInfo.TYPE_USB_HEADSET
+        ) {
+            return
+        }
+        pendingFocusBtRetryRunnable?.let { mainHandler.removeCallbacks(it) }
+        val retry = Runnable {
+            try {
+                if (isCallAudioActive && currentSpeakerTarget == false) {
+                    val btDevice = findPreferredNonSpeakerDevice(audioManager.availableCommunicationDevices)
+                    if (btDevice != null && audioManager.communicationDevice?.id != btDevice.id) {
+                        Log.d("AudioRouter", "Delayed post-focus BT restore -> ${deviceTypeName(btDevice.type)}")
+                        setSpeakerphone(audioManager, false, force = false)
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w("AudioRouter", "Delayed BT restore error: ${e.message}")
+            }
+        }
+        pendingFocusBtRetryRunnable = retry
+        mainHandler.postDelayed(retry, 450L)
+    }
+
+    @RequiresApi(Build.VERSION_CODES.M)
+    private fun registerAudioDeviceCallback() {
+        if (audioDeviceCallback != null) return
+        try {
+            val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val callback = object : AudioDeviceCallback() {
+                override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
+                    if (!isCallAudioActive || currentSpeakerTarget != false) return
+                    val hasCommAccessory = addedDevices.any {
+                        it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                            it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                            it.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+                            it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                            it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+                    }
+                    if (hasCommAccessory) {
+                        Log.d("AudioRouter", "Headset/BT added mid-call; reconciling non-speaker route")
+                        setSpeakerphone(audioManager, false, force = false)
+                    }
+                }
+
+                override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
+                    if (!isCallAudioActive || currentSpeakerTarget != false) return
+                    val removedCommAccessory = removedDevices.any {
+                        it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                            it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                            it.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+                            it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                            it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+                    }
+                    if (removedCommAccessory) {
+                        Log.d("AudioRouter", "Headset/BT removed mid-call; reconciling fallback route")
+                        setSpeakerphone(audioManager, false, force = false)
+                    }
+                }
+            }
+            audioManager.registerAudioDeviceCallback(callback, mainHandler)
+            audioDeviceCallback = callback
+        } catch (e: Exception) {
+            Log.w("AudioRouter", "Could not register AudioDeviceCallback: ${e.message}")
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.M)
+    private fun unregisterAudioDeviceCallback() {
+        val cb = audioDeviceCallback ?: return
+        try {
+            val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            audioManager.unregisterAudioDeviceCallback(cb)
+        } catch (e: Exception) {
+            Log.w("AudioRouter", "Could not unregister AudioDeviceCallback: ${e.message}")
+        } finally {
+            audioDeviceCallback = null
+        }
     }
 
     private fun cancelPendingReset() {
@@ -295,6 +436,10 @@ class MainActivity : FlutterActivity() {
                 return
             }
             val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            if (audioManager.mode == AudioManager.MODE_IN_CALL) {
+                startupResetStatus = "skipped_external_in_call"
+                return
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val commPlaybacks = try {
                     audioManager.activePlaybackConfigurations.count {
@@ -780,10 +925,15 @@ class MainActivity : FlutterActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             unregisterCommDeviceListener()
         }
-        try {
-            val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            resetAudio(audioManager)
-        } catch (_: Exception) {}
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            unregisterAudioDeviceCallback()
+        }
+        if (!isChangingConfigurations) {
+            try {
+                val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                resetAudio(audioManager)
+            } catch (_: Exception) {}
+        }
         super.onDestroy()
     }
 }

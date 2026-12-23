@@ -96,8 +96,11 @@ class CallWsHandler {
                   : (int.tryParse(session['id']?.toString() ?? '') ?? 0))
               : 0;
 
-      // Cancel call notifications & bubbles immediately
-      FloatingCallBubble.dismiss(stopForegroundService: true);
+      // Only cancel call notifications & bubbles if this event matches the active call (or none is active)
+      final activeBubbleSid = FloatingCallBubble.sessionId;
+      if (sessionId == 0 || activeBubbleSid == null || activeBubbleSid == sessionId) {
+        FloatingCallBubble.dismiss(stopForegroundService: true);
+      }
 
       if (sessionId != 0) {
         WebSocketState.callSessionStatusUpdates[sessionId] = 'completed';

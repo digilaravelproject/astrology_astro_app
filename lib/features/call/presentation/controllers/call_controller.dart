@@ -43,6 +43,7 @@ class CallController extends GetxController {
   int? get subSessionId => session.subSessionId;
   
   RxInt get currentPingMs => webrtcService.currentPingMs;
+  RxBool get isMicSilencedBySystem => webrtcService.isMicSilencedBySystem;
   RxBool isMuted = false.obs;
   RxBool isSpeakerOn = false.obs;
 

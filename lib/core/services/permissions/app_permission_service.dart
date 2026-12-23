@@ -60,10 +60,54 @@ class _DevicePermissionGateway implements AppPermissionGateway {
 
 class AppPermissionService {
   static AppPermissionGateway _gateway = const _DevicePermissionGateway();
+  static bool _btConnectPromptAttempted = false;
+  static const Set<String> _btAudioOutputTypes = <String>{
+    'BT_SCO',
+    'BT_A2DP',
+    'BLE_HEADSET',
+    'BLE_SPEAKER',
+  };
 
   @visibleForTesting
   static void setGatewayForTesting(AppPermissionGateway? gateway) {
     _gateway = gateway ?? const _DevicePermissionGateway();
+  }
+
+  @visibleForTesting
+  static void resetBluetoothPromptFlagForTesting() {
+    _btConnectPromptAttempted = false;
+  }
+
+  /// Lazily requests Android 12+ BLUETOOTH_CONNECT permission once per app launch
+  /// ONLY when a Bluetooth audio device is present and btPerm is false.
+  /// Never blocks calls or triggers on startup.
+  static Future<bool> requestBluetoothConnectIfNeeded({
+    required Map<String, dynamic>? audioSnapshot,
+    @visibleForTesting bool? forceAndroidForTest,
+  }) async {
+    final isAndroid = forceAndroidForTest ?? GetPlatform.isAndroid;
+    if (!isAndroid) return true;
+    if (audioSnapshot == null || audioSnapshot['btPerm'] != false) {
+      return true;
+    }
+    final outputs = audioSnapshot['outputDevices'];
+    final hasBtDevice = outputs is List &&
+        outputs.any((d) => _btAudioOutputTypes.contains(d.toString()));
+    if (!hasBtDevice) return true;
+    if (_btConnectPromptAttempted) return false;
+    _btConnectPromptAttempted = true;
+    try {
+      if (await _gateway.isGranted(Permission.bluetoothConnect)) {
+        return true;
+      }
+      final status = await _gateway.request(Permission.bluetoothConnect);
+      return status.isGranted;
+    } catch (e) {
+      debugPrint(
+        '[AppPermissionService] requestBluetoothConnectIfNeeded error: $e',
+      );
+      return false;
+    }
   }
 
   /// Single source of truth for required startup permissions.
