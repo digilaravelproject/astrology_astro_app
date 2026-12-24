@@ -1108,7 +1108,12 @@ class WebRTCService {
       if (!resp.isSuccess) {
         Logger.w('WebRTCService: Renegotiation offer POST failed for session $sessionId -> ${resp.message}');
         failedImmediately = true;
-        if (pc.signalingState == RTCSignalingState.RTCSignalingStateHaveLocalOffer) {
+        final iceRecovered = pc.iceConnectionState ==
+                RTCIceConnectionState.RTCIceConnectionStateConnected ||
+            pc.iceConnectionState ==
+                RTCIceConnectionState.RTCIceConnectionStateCompleted;
+        if (!iceRecovered &&
+            pc.signalingState == RTCSignalingState.RTCSignalingStateHaveLocalOffer) {
           try {
             await pc.setLocalDescription(RTCSessionDescription('', 'rollback'));
             AudioDebugLogger.instance.logAsync(
@@ -1118,6 +1123,13 @@ class WebRTCService {
               extra: {'sessionId': sessionId},
             );
           } catch (_) {}
+        } else if (iceRecovered) {
+          AudioDebugLogger.instance.logAsync(
+            'WebRTCService',
+            'restartIce_skip_rollback_already_connected',
+            captureSnapshot: false,
+            extra: {'sessionId': sessionId},
+          );
         }
       } else {
         Logger.d('WebRTCService: Renegotiation offer dispatched successfully.');
@@ -1204,9 +1216,21 @@ class WebRTCService {
       final queuedOffer = _pendingIncomingOffer;
       _pendingIncomingOffer = null;
       if (queuedOffer != null && !_isDisposing && peerConnection != null) {
-        unawaited(
-          handleIncomingOfferAndCreateAnswer(sessionId, queuedOffer),
-        );
+        unawaited(() async {
+          final ans = await handleIncomingOfferAndCreateAnswer(sessionId, queuedOffer);
+          if (ans?.sdp != null && ans!.sdp!.isNotEmpty && _activeSessionId == sessionId && !_isDisposing) {
+            try {
+              await Get.find<ApiClient>().post(
+                AppUrls.updateSdp(sessionId),
+                data: {'sdp': ans.sdp, 'type': 'answer'},
+                handleError: false,
+                showErrorScreen: false,
+              );
+            } catch (e) {
+              Logger.w('WebRTCService: failed to send queued offer answer -> $e');
+            }
+          }
+        }());
       }
     }
   }
@@ -1402,7 +1426,7 @@ class WebRTCService {
                     'localEnabled': localEnabled,
                     'localMuted': localMuted,
                     'speaker': currentSpeakerState,
-                    if (snapshot['focusHeld'] != null) 'focusHeld': snapshot['focusHeld'],
+                    if (snapshot['hasAudioFocusRequest'] != null) 'focusHeld': snapshot['hasAudioFocusRequest'],
                     if (silencedBySystem) 'silencedBySystem': true,
                   },
                 ),
@@ -1414,7 +1438,7 @@ class WebRTCService {
                 localMuted: localMuted,
                 mode: snapshot['mode'] as int?,
                 communicationDevice: snapshot['communicationDevice'],
-                focusHeld: snapshot['focusHeld'] as bool?,
+                focusHeld: snapshot['hasAudioFocusRequest'] as bool?,
               );
               if (hasAudioRouteAnomaly) {
                 _attemptedZeroMicRecovery = true;

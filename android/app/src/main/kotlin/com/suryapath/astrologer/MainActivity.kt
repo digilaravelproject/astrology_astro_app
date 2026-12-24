@@ -653,9 +653,6 @@ class MainActivity : FlutterActivity() {
                 acquireCallResources(audioManager)
                 isCallAudioActive = true
             }
-            if (audioManager.isMicrophoneMute) {
-                audioManager.isMicrophoneMute = false
-            }
             if (volumeControlStream != AudioManager.STREAM_VOICE_CALL) {
                 volumeControlStream = AudioManager.STREAM_VOICE_CALL
             }
@@ -791,13 +788,23 @@ class MainActivity : FlutterActivity() {
                     @Suppress("DEPRECATION")
                     audioManager.isSpeakerphoneOn = enable
                     if (hasBluetoothConnectPermission()) {
+                        val outputs = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                        val hasBtHeadset = outputs.any {
+                            it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
+                        }
+                        val hasWiredHeadset = outputs.any {
+                            it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                                it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                                it.type == AudioDeviceInfo.TYPE_USB_HEADSET
+                        }
                         try {
-                            if (!enable && audioManager.isBluetoothScoAvailableOffCall) {
+                            if (!enable && hasBtHeadset && !hasWiredHeadset && audioManager.isBluetoothScoAvailableOffCall) {
                                 @Suppress("DEPRECATION")
                                 audioManager.startBluetoothSco()
                                 @Suppress("DEPRECATION")
                                 audioManager.isBluetoothScoOn = true
-                            } else if (enable) {
+                            } else {
                                 @Suppress("DEPRECATION")
                                 audioManager.stopBluetoothSco()
                                 @Suppress("DEPRECATION")
@@ -904,6 +911,8 @@ class MainActivity : FlutterActivity() {
             currentSpeakerTarget = null
             hasAppliedInitialVolume = false
             releaseCallResources(audioManager)
+            // Always restore volume control stream even if an external GSM call owns MODE_IN_CALL
+            volumeControlStream = AudioManager.USE_DEFAULT_STREAM_TYPE
             if (audioManager.mode == AudioManager.MODE_IN_CALL) {
                 Log.d("AudioRouter", "resetAudio skipped mode/route reset: external MODE_IN_CALL active")
                 return

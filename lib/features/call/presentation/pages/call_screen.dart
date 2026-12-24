@@ -203,40 +203,66 @@ class _CallScreenState extends State<CallScreen> {
                                 ),
                               ),
                               Obx(() {
-                                if (!controller.isMicSilencedBySystem.value) {
+                                final bool micBlocked = controller.isMicSilencedBySystem.value;
+                                final bool focusPaused = controller.webrtcService.isAudioFocusLost.value;
+                                final int ping = controller.currentPingMs.value;
+                                final bool slowNet = ping >= 350;
+
+                                if (!micBlocked && !focusPaused && !slowNet) {
                                   return const SizedBox.shrink();
                                 }
+
+                                final IconData bannerIcon;
+                                final String bannerText;
+                                final MaterialColor bannerColor;
+                                if (micBlocked) {
+                                  bannerIcon = Icons.mic_off_rounded;
+                                  bannerText = 'Mic blocked by another app — please close it';
+                                  bannerColor = Colors.amber;
+                                } else if (focusPaused) {
+                                  bannerIcon = Icons.phone_paused_rounded;
+                                  bannerText = 'Call paused — other call active';
+                                  bannerColor = Colors.lightBlue;
+                                } else {
+                                  bannerIcon = Icons.signal_cellular_alt_1_bar_rounded;
+                                  bannerText = ping >= 650
+                                      ? 'Very slow internet — please stay on the line'
+                                      : 'Slow internet — voice may lag slightly';
+                                  bannerColor = ping >= 650 ? Colors.deepOrange : Colors.amber;
+                                }
+
                                 return Container(
                                   margin: const EdgeInsets.only(top: 10),
                                   padding: const EdgeInsets.symmetric(
-                                    horizontal: 12,
-                                    vertical: 6,
+                                    horizontal: 14,
+                                    vertical: 8,
                                   ),
                                   decoration: BoxDecoration(
-                                    color: Colors.amber.shade700.withValues(alpha: 0.22),
-                                    borderRadius: BorderRadius.circular(20),
+                                    color: bannerColor.shade700.withValues(alpha: 0.28),
+                                    borderRadius: BorderRadius.circular(24),
                                     border: Border.all(
-                                      color: Colors.amber.shade300.withValues(alpha: 0.6),
+                                      color: bannerColor.shade200.withValues(alpha: 0.75),
                                     ),
                                   ),
                                   child: Row(
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
                                       Icon(
-                                        Icons.mic_off_rounded,
-                                        color: Colors.amber.shade200,
-                                        size: 14,
+                                        bannerIcon,
+                                        color: bannerColor.shade100,
+                                        size: 16,
                                       ),
-                                      const SizedBox(width: 6),
+                                      const SizedBox(width: 8),
                                       Flexible(
                                         child: Text(
-                                          'Another app is using the microphone',
+                                          bannerText,
                                           style: TextStyle(
-                                            color: Colors.amber.shade100,
-                                            fontSize: 12,
-                                            fontWeight: FontWeight.w500,
+                                            color: bannerColor.shade50,
+                                            fontSize: 13,
+                                            fontWeight: FontWeight.w600,
                                           ),
                                           overflow: TextOverflow.ellipsis,
+                                          maxLines: 2,
                                         ),
                                       ),
                                     ],

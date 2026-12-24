@@ -75,17 +75,17 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
       final isChatOnly = lowerType.startsWith('chat_') && !title.toLowerCase().contains('call');
       LocalNotificationService.markSessionCancelled(parsedSessionId.toString());
       if (parsedSessionId > 0) {
-        CallkitService.endCall(parsedSessionId.toString());
+        await CallkitService.endCall(parsedSessionId.toString());
       }
-      LocalNotificationService.cancelOngoingLiveNotification(parsedSessionId);
+      await LocalNotificationService.cancelOngoingLiveNotification(parsedSessionId);
       if (isChatOnly) {
         FloatingChatBubble.dismiss(stopForegroundService: false);
       } else {
-        LocalNotificationService.cancelOngoingCallNotification(parsedSessionId);
+        await LocalNotificationService.cancelOngoingCallNotification(parsedSessionId);
         final activeBubbleSid = FloatingCallBubble.sessionId;
-        if (parsedSessionId > 0 && (activeBubbleSid == null || activeBubbleSid == parsedSessionId)) {
+        if (parsedSessionId > 0 && activeBubbleSid == parsedSessionId) {
           FloatingCallBubble.dismiss(stopForegroundService: false);
-          ForegroundTaskService.stopService(
+          await ForegroundTaskService.stopService(
             ownerType: 'Call',
             expectedSessionId: parsedSessionId,
           );
@@ -98,14 +98,14 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
         type?.toLowerCase() == 'call_failed') {
       LocalNotificationService.markSessionCancelled(parsedSessionId.toString());
       if (parsedSessionId > 0) {
-        CallkitService.endCall(parsedSessionId.toString());
+        await CallkitService.endCall(parsedSessionId.toString());
       }
-      LocalNotificationService.cancelOngoingLiveNotification(parsedSessionId);
-      LocalNotificationService.cancelOngoingCallNotification(parsedSessionId);
+      await LocalNotificationService.cancelOngoingLiveNotification(parsedSessionId);
+      await LocalNotificationService.cancelOngoingCallNotification(parsedSessionId);
       final activeBubbleSid = FloatingCallBubble.sessionId;
-      if (parsedSessionId > 0 && (activeBubbleSid == null || activeBubbleSid == parsedSessionId)) {
+      if (parsedSessionId > 0 && activeBubbleSid == parsedSessionId) {
         FloatingCallBubble.dismiss(stopForegroundService: false);
-        ForegroundTaskService.stopService(
+        await ForegroundTaskService.stopService(
           ownerType: 'Call',
           expectedSessionId: parsedSessionId,
         );

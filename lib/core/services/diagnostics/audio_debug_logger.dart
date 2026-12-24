@@ -344,7 +344,7 @@ class AudioDebugLogger {
     _writeChain = _writeChain.then((_) async {
       try {
         final file = await _ensureLogFile();
-        await file.writeAsString(text, mode: FileMode.append, flush: true);
+        await file.writeAsString(text, mode: FileMode.append, flush: false);
         await _trimIfNeeded(file);
       } catch (e) {
         debugPrint('[AudioDebugLogger] file write error: $e');
@@ -369,7 +369,7 @@ class AudioDebugLogger {
       }
       final tail = String.fromCharCodes(bytes.sublist(sliceStart));
       final rebuilt = '$_deviceHeader\n[... older logs trimmed at ${DateTime.now().toIso8601String()} ...]\n$tail';
-      await file.writeAsString(rebuilt, mode: FileMode.write, flush: true);
+      await file.writeAsString(rebuilt, mode: FileMode.write, flush: false);
     } catch (e) {
       debugPrint('[AudioDebugLogger] trim error: $e');
     }

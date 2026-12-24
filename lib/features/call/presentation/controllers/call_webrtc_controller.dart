@@ -88,7 +88,7 @@ class CallWebRTCController extends GetxController {
         AudioDebugLogger.instance.logAsync('CallWebRTC', 'accept_skip_sdp_missing', extra: {'sessionId': currentSid});
         _orchestrator.session.cleanUp();
         isAccepting = false;
-        CustomSnackBar.showError('Could not connect: User offer missing.');
+        CustomSnackBar.showError('Call could not connect. No money deducted.');
         return false;
       }
 
