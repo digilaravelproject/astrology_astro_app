@@ -23,6 +23,7 @@ import 'package:astro_astrologer/features/chat/presentation/pages/chat_screen.da
 import 'package:astro_astrologer/features/chat/presentation/bindings/chat_binding.dart';
 import 'package:astro_astrologer/features/chat/presentation/pages/assistance_chat_room_screen.dart';
 import 'package:astro_astrologer/core/services/diagnostics/audio_debug_logger.dart';
+import 'package:astro_astrologer/core/services/local_notification_service.dart';
 import 'package:astro_astrologer/features/home/presentation/controllers/dashboard_controller.dart';
 
 class SplashController extends GetxController {
@@ -210,6 +211,18 @@ class SplashController extends GetxController {
   }
 
   void _dispatchColdStartCall(ColdStartIntent intent) {
+    final String sidStr = intent.sessionId.toString();
+    if (LocalNotificationService.isSessionCancelled(sidStr) ||
+        (SharedPrefs.getBool('session_ended_$sidStr') ?? false)) {
+      AudioDebugLogger.instance.logAsync(
+        'Splash',
+        'cold_start_accept_already_ended',
+        extra: {'sessionId': intent.sessionId},
+      );
+      DashboardController.markColdBootChecked();
+      Get.offAllNamed(RouteHelper.getDashboardRoute());
+      return;
+    }
     if (!Get.isRegistered<CallController>()) {
       InitialBindings().dependencies();
     }
@@ -241,6 +254,7 @@ class SplashController extends GetxController {
       CallkitService.startedAcceptSessionId = intent.sessionId.toString();
       Future(() async {
         try {
+          unawaited(ctrl.webrtcService.prewarmIceConfig());
           await SoundVibrationService().stopRingtone();
           await CallkitService.endCall(intent.sessionId.toString());
           await Future.delayed(const Duration(milliseconds: 120));
@@ -258,13 +272,16 @@ class SplashController extends GetxController {
           );
           final bool success = finalOfferSdp.isNotEmpty
               ? await ctrl.acceptCall(finalOfferSdp)
-              : await ctrl.acceptCallDirect();
+              : await ctrl.acceptCallDirect(skipFetch: true);
           AudioDebugLogger.instance.logAsync(
             'Splash',
             'cold_start_accept_result',
             extra: {'sessionId': intent.sessionId, 'success': success},
           );
-          if (!success && ctrl.webrtcService.peerConnection == null && !ctrl.isEndingCall) {
+          if (!success &&
+              ctrl.webrtcService.peerConnection == null &&
+              !ctrl.isEndingCall &&
+              !(SharedPrefs.getBool('session_ended_${intent.sessionId}') ?? false)) {
             await ctrl.checkCurrentActiveCallSession();
           }
         } catch (e) {

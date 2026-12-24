@@ -37,14 +37,6 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
       initializeCallkit: false,
     );
     try { await ForegroundTaskService.init(); } catch (_) {}
-    
-    // Initialize WebSocket in background so it can listen to dismissal events immediately
-    try {
-      Get.put(WebSocketService());
-      await Get.find<WebSocketService>().init();
-    } catch (e) {
-      debugPrint('Background WebSocket initialization failed: $e');
-    }
 
     final data = message.data;
     final title = message.notification?.title ?? data['title']?.toString() ?? '';
@@ -91,9 +83,12 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
       } else {
         LocalNotificationService.cancelOngoingCallNotification(parsedSessionId);
         final activeBubbleSid = FloatingCallBubble.sessionId;
-        if (parsedSessionId <= 0 || activeBubbleSid == null || activeBubbleSid == parsedSessionId) {
-          FloatingCallBubble.dismiss(stopForegroundService: true);
-          ForegroundTaskService.stopService();
+        if (parsedSessionId > 0 && (activeBubbleSid == null || activeBubbleSid == parsedSessionId)) {
+          FloatingCallBubble.dismiss(stopForegroundService: false);
+          ForegroundTaskService.stopService(
+            ownerType: 'Call',
+            expectedSessionId: parsedSessionId,
+          );
         }
       }
       return;
@@ -108,9 +103,12 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
       LocalNotificationService.cancelOngoingLiveNotification(parsedSessionId);
       LocalNotificationService.cancelOngoingCallNotification(parsedSessionId);
       final activeBubbleSid = FloatingCallBubble.sessionId;
-      if (parsedSessionId <= 0 || activeBubbleSid == null || activeBubbleSid == parsedSessionId) {
-        FloatingCallBubble.dismiss(stopForegroundService: true);
-        ForegroundTaskService.stopService();
+      if (parsedSessionId > 0 && (activeBubbleSid == null || activeBubbleSid == parsedSessionId)) {
+        FloatingCallBubble.dismiss(stopForegroundService: false);
+        ForegroundTaskService.stopService(
+          ownerType: 'Call',
+          expectedSessionId: parsedSessionId,
+        );
       }
       return;
     } else if (type?.toUpperCase() == 'CHAT_REQUEST' || type?.toUpperCase() == 'CALL_REQUEST' || type?.toLowerCase() == 'call' || type?.toLowerCase() == 'audio_call' || type?.toLowerCase() == 'video_call' || type?.toLowerCase() == 'chat') {
@@ -143,32 +141,14 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
       final String userAvatar = userAvatarRaw.isNotEmpty ? userAvatarRaw : 'assets/images/app_logo.png';
       final String offerSdp = data['offer']?.toString() ?? data['offer_sdp']?.toString() ?? '';
 
-      CallKitParams callKitParams = CallKitParams(
-        id: parsedSessionId.toString(),
-        nameCaller: nameCallerParam,
-        appName: AppConstants.appName,
+      // Route through showCallkitNotification so dedup + lastAcceptedSessionId + explicit type apply
+      await CallkitService.showCallkitNotification(
+        sessionId: parsedSessionId.toString(),
+        callerName: userName,
         avatar: userAvatar,
-        handle: notifTitle,
-        type: 0,
-        duration: 30000,
-        extra: <String, dynamic>{'payload': payloadStr, 'sessionId': parsedSessionId, 'offer': offerSdp},
-        headers: <String, dynamic>{'apiKey': 'Abc@123!', 'platform': 'flutter'},
-        callingNotification: const NotificationParams(showNotification: false),
-        android: const AndroidParams(
-          isCustomNotification: true,
-          isShowLogo: false,
-          isShowFullLockedScreen: true,
-          ringtonePath: 'system_ringtone_default',
-          backgroundColor: '#FFFFFF',
-          backgroundUrl: 'assets/images/background.png',
-          actionColor: '#4CAF50',
-          textColor: '#000000',
-          textAccept: 'Accept',
-          textDecline: 'Decline',
-        ),
+        type: channelType,
+        offerSdp: offerSdp.isNotEmpty ? offerSdp : null,
       );
-      
-      await CallkitService.showIncomingCall(callKitParams);
     } else {
       String payloadStr = '';
       if (type?.toLowerCase() == 'gift' || type?.toLowerCase() == 'payout_settlement' || type?.toLowerCase() == 'wallet') {

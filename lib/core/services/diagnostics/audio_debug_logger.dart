@@ -198,6 +198,9 @@ class AudioDebugLogger {
           snapshot = rawSnap.map((k, v) => MapEntry(k.toString(), v));
         }
       }
+      if (focusCode != null) {
+        NativeAudioRouter.emitAudioFocus(focusCode);
+      }
       await logEvent(
         'AudioFocus',
         '$focusName($focusCode)',

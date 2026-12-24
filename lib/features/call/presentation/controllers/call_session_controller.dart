@@ -9,6 +9,7 @@ import 'package:astro_astrologer/core/services/foreground_task_service.dart';
 import 'package:astro_astrologer/core/services/callkit_service.dart';
 import 'package:astro_astrologer/core/services/sound_vibration_service.dart';
 import 'package:astro_astrologer/core/utils/logger.dart';
+import 'package:astro_astrologer/core/utils/call_time_utils.dart';
 import 'package:astro_astrologer/core/enums/session_status_enums.dart';
 import 'package:astro_astrologer/core/services/storage/token_manger.dart';
 import 'package:astro_astrologer/features/call/presentation/widgets/floating_call_bubble.dart';
@@ -20,6 +21,8 @@ import 'package:astro_astrologer/routes/app_routes.dart';
 import 'package:astro_astrologer/routes/route_helper.dart';
 import 'package:astro_astrologer/core/services/storage/shared_prefs.dart';
 import 'package:astro_astrologer/core/services/diagnostics/audio_debug_logger.dart';
+import 'package:astro_astrologer/core/services/webrtc/call_transport.dart';
+import 'package:astro_astrologer/core/services/webrtc/telecom_call_bridge.dart';
 
 class CallSessionController extends GetxController with WidgetsBindingObserver {
   final Rx<CallStatus> status = CallStatus.idle.obs;
@@ -54,6 +57,7 @@ class CallSessionController extends GetxController with WidgetsBindingObserver {
   StreamSubscription? _iceSubscription;
   StreamSubscription? _sdpSubscription;
   StreamSubscription? _endedSubscription;
+  late final void Function(dynamic) _fgsTaskDataCallback;
 
   CallController get _orchestrator => Get.find<CallController>();
 
@@ -62,6 +66,20 @@ class CallSessionController extends GetxController with WidgetsBindingObserver {
     super.onInit();
     WidgetsBinding.instance.addObserver(this);
     setupWebSocketListeners();
+    _fgsTaskDataCallback = (data) {
+      if (data is Map && data['action'] == 'tap') {
+        if (sessionId != null &&
+            !isCallScreenVisible &&
+            Get.currentRoute != AppRoutes.callScreen &&
+            (status.value == CallStatus.ongoing ||
+                status.value == CallStatus.dialing ||
+                status.value == CallStatus.waiting)) {
+          FloatingCallBubble.dismiss(stopForegroundService: false);
+          Get.toNamed(AppRoutes.callScreen);
+        }
+      }
+    };
+    ForegroundTaskService.listenTaskData(_fgsTaskDataCallback);
   }
 
   void setupWebSocketListeners() {
@@ -239,6 +257,13 @@ class CallSessionController extends GetxController with WidgetsBindingObserver {
       avatar: userAvatar,
       type: 'call',
       offerSdp: offerSdp,
+    );
+    unawaited(
+      TelecomCallBridge.startCall(
+        sessionId: sessionId.toString(),
+        displayName: name,
+        isIncoming: true,
+      ),
     );
   }
 
@@ -454,7 +479,7 @@ class CallSessionController extends GetxController with WidgetsBindingObserver {
 
   void startRingingTimeout() {
     ringingTimer?.cancel();
-    ringingTimer = Timer(const Duration(seconds: 60), () {
+    ringingTimer = Timer(const Duration(seconds: 45), () {
       if (status.value == CallStatus.ringing) {
         status.value = CallStatus.missed;
         cleanUp();
@@ -476,6 +501,20 @@ class CallSessionController extends GetxController with WidgetsBindingObserver {
 
     int? effectiveStartedAtMillis = startedAtMillis;
     if (effectiveStartedAtMillis != null) {
+      final candidate = DateTime.fromMillisecondsSinceEpoch(
+        effectiveStartedAtMillis,
+      );
+      if (candidate.isAfter(DateTime.now())) {
+        final fallbackSec = durationSeconds.value > 0
+            ? durationSeconds.value
+            : (ForegroundTaskService.globalElapsedSeconds.value > 0
+                ? ForegroundTaskService.globalElapsedSeconds.value
+                : 0);
+        effectiveStartedAtMillis = CallTimeUtils.safeStartedAt(
+          candidate,
+          fallbackSeconds: fallbackSec,
+        ).millisecondsSinceEpoch;
+      }
       SharedPrefs.setInt(
         'active_call_started_at_$sid',
         effectiveStartedAtMillis,
@@ -484,8 +523,14 @@ class CallSessionController extends GetxController with WidgetsBindingObserver {
       effectiveStartedAtMillis = SharedPrefs.getInt(
         'active_call_started_at_$sid',
       );
-      if (effectiveStartedAtMillis == null) {
-        effectiveStartedAtMillis = DateTime.now().millisecondsSinceEpoch;
+      if (effectiveStartedAtMillis == null ||
+          DateTime.fromMillisecondsSinceEpoch(
+            effectiveStartedAtMillis,
+          ).isAfter(DateTime.now())) {
+        final fallbackSec = durationSeconds.value > 0 ? durationSeconds.value : 0;
+        effectiveStartedAtMillis = DateTime.now()
+            .subtract(Duration(seconds: fallbackSec))
+            .millisecondsSinceEpoch;
         SharedPrefs.setInt(
           'active_call_started_at_$sid',
           effectiveStartedAtMillis,
@@ -493,27 +538,31 @@ class CallSessionController extends GetxController with WidgetsBindingObserver {
       }
     }
 
-    DateTime startedAt = DateTime.fromMillisecondsSinceEpoch(
-      effectiveStartedAtMillis,
+    final safeFallback = durationSeconds.value < 0 ? 0 : durationSeconds.value;
+    final DateTime startedAt = CallTimeUtils.safeStartedAt(
+      DateTime.fromMillisecondsSinceEpoch(effectiveStartedAtMillis),
+      fallbackSeconds: safeFallback,
     );
-    if (startedAt.isAfter(DateTime.now())) {
-      startedAt = DateTime.now().subtract(
-        Duration(seconds: durationSeconds.value),
-      );
-    }
     callStartedAt = startedAt;
-    final initialDiff = DateTime.now().difference(startedAt).inSeconds;
-    if (initialDiff > durationSeconds.value) {
+    final initialDiff = CallTimeUtils.computeElapsedSeconds(
+      startedAt,
+      fallbackSeconds: safeFallback,
+    );
+    if (initialDiff > durationSeconds.value || durationSeconds.value < 0) {
       durationSeconds.value = initialDiff;
     }
 
     callTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
       if (ForegroundTaskService.globalElapsedSeconds.value == 0) {
-        final diff = DateTime.now().difference(startedAt).inSeconds;
+        final diff = CallTimeUtils.computeElapsedSeconds(
+          startedAt,
+          fallbackSeconds: durationSeconds.value,
+        );
         if (diff > durationSeconds.value) {
           durationSeconds.value = diff;
         } else {
-          durationSeconds.value++;
+          durationSeconds.value =
+              durationSeconds.value < 0 ? 0 : durationSeconds.value + 1;
         }
       }
     });
@@ -522,11 +571,16 @@ class CallSessionController extends GetxController with WidgetsBindingObserver {
   Future<void> showOngoingNotification({bool allowStart = true}) async {
     try {
       final name = consumerName ?? 'User';
+      final safeStart = CallTimeUtils.safeStartedAt(
+        callStartedAt,
+        fallbackSeconds: durationSeconds.value,
+      );
       await ForegroundTaskService.startActiveSessionNotification(
         title: 'Active Call with $name',
         type: 'Call',
-        startedAt: callStartedAt ?? DateTime.now(),
+        startedAt: safeStart,
         allowStart: allowStart,
+        sessionId: sessionId,
       );
     } catch (e) {
       debugPrint('Failed to show ongoing notification: $e');
@@ -601,11 +655,16 @@ class CallSessionController extends GetxController with WidgetsBindingObserver {
     status.value = CallStatus.idle;
 
     // Ordered async hardware teardown: stop ringtone -> dispose WebRTC -> stop FGS (only if no newer session started)
+    unawaited(TelecomCallBridge.endCall(sessionId: sid?.toString(), reason: statusName));
     unawaited(() async {
       try {
         await stopRingtone();
         if (gen != _cleanupGen) return;
         await _orchestrator.webrtcService.dispose(fallbackSessionId: sid);
+        if (_orchestrator.liveKitTransport != null) {
+          await _orchestrator.liveKitTransport!.dispose(fallbackSessionId: sid);
+          _orchestrator.activeTransportKind = CallTransportKind.p2p;
+        }
         final startedNewSession = gen != _cleanupGen ||
             sessionId != null ||
             isAcceptedLocally ||
@@ -613,7 +672,10 @@ class CallSessionController extends GetxController with WidgetsBindingObserver {
             status.value == CallStatus.ringing ||
             status.value == CallStatus.dialing;
         if (!startedNewSession) {
-          await ForegroundTaskService.stopService();
+          await ForegroundTaskService.stopService(
+            ownerType: 'Call',
+            expectedSessionId: sid,
+          );
         }
       } catch (e) {
         Logger.e('CallSessionController: Error during async cleanUp -> $e');
@@ -695,11 +757,18 @@ class CallSessionController extends GetxController with WidgetsBindingObserver {
             status.value != CallStatus.dialing))
       return;
 
-    final startStr =
-        callStartedAt?.toIso8601String() ??
-        WebSocketService.sessionStartTimes[sessionId!] ??
-        DateTime.now()
-            .subtract(Duration(seconds: durationSeconds.value))
+    final safeDuration = durationSeconds.value < 0 ? 0 : durationSeconds.value;
+    final parsedExisting = CallTimeUtils.parseServerTimestamp(
+      callStartedAt ?? WebSocketService.sessionStartTimes[sessionId!],
+    );
+    final startStr = parsedExisting != null
+        ? CallTimeUtils.safeStartedAt(
+            parsedExisting,
+            fallbackSeconds: safeDuration,
+          ).toUtc().toIso8601String()
+        : DateTime.now()
+            .toUtc()
+            .subtract(Duration(seconds: safeDuration))
             .toIso8601String();
     WebSocketService.sessionStartTimes[sessionId!] = startStr;
 
@@ -724,6 +793,7 @@ class CallSessionController extends GetxController with WidgetsBindingObserver {
   @override
   void onClose() {
     WidgetsBinding.instance.removeObserver(this);
+    ForegroundTaskService.removeTaskDataListener(_fgsTaskDataCallback);
     _initiatedSubscription?.cancel();
     _dismissedSubscription?.cancel();
     _iceSubscription?.cancel();

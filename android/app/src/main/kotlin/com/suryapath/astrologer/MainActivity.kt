@@ -27,9 +27,13 @@ import kotlin.math.roundToInt
 class MainActivity : FlutterActivity() {
     private val CHANNEL = "com.suryapath.astrologer/app_retain"
     private val AUDIO_CHANNEL = "com.suryapath.app/audio_router"
+    private val TELECOM_CHANNEL = "com.suryapath.app/telecom"
+    private var telecomChannel: MethodChannel? = null
+    private var coreTelecomManager: CoreTelecomCallManager? = null
 
     private var audioFocusRequest: AudioFocusRequest? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    private var proximityWakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var isCallAudioActive = false
     private var hasCapturedAudioInProcess = false
@@ -41,6 +45,8 @@ class MainActivity : FlutterActivity() {
     private var pendingResetRunnable: Runnable? = null
     private var pendingRouteVerifyRunnable: Runnable? = null
     private var pendingFocusBtRetryRunnable: Runnable? = null
+    private var pendingFocusReacquireRunnable: Runnable? = null
+    private var focusReacquireAttempts = 0
     private var audioDeviceCallback: AudioDeviceCallback? = null
     private var resetVerifyAttempt = 0
     private var commDeviceListener: Any? = null
@@ -112,6 +118,47 @@ class MainActivity : FlutterActivity() {
                 "getAudioStateSnapshot" -> {
                     result.success(buildAudioStateSnapshot(audioManager))
                 }
+                "setProximityEnabled" -> {
+                    val enable = call.argument<Boolean>("enable") ?: false
+                    updateProximityLock(enable)
+                    result.success(true)
+                }
+                else -> result.notImplemented()
+            }
+        }
+
+        val tc = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, TELECOM_CHANNEL)
+        telecomChannel = tc
+        if (coreTelecomManager == null) {
+            coreTelecomManager = CoreTelecomCallManager(this) { event, payload ->
+                runOnUiThread {
+                    try {
+                        telecomChannel?.invokeMethod(event, payload)
+                    } catch (e: Exception) {
+                        Log.w("CoreTelecom", "Failed emitting $event: ${e.message}")
+                    }
+                }
+            }
+        }
+        tc.setMethodCallHandler { call, result ->
+            val mgr = coreTelecomManager
+            when (call.method) {
+                "ensureRegistered" -> result.success(mgr?.ensureRegistered() ?: false)
+                "startCall" -> {
+                    val sid = call.argument<String>("sessionId") ?: ""
+                    val name = call.argument<String>("displayName") ?: "User"
+                    val incoming = call.argument<Boolean>("isIncoming") ?: true
+                    val address = call.argument<String>("addressUri")
+                    result.success(mgr?.startCall(sid, name, incoming, address) ?: false)
+                }
+                "setActive" -> result.success(mgr?.setActive(call.argument<String>("sessionId")) ?: false)
+                "setSpeaker" -> result.success(mgr?.setSpeaker(call.argument<Boolean>("enable") ?: false) ?: false)
+                "endCall" -> result.success(
+                    mgr?.endCall(
+                        call.argument<String>("sessionId"),
+                        call.argument<String>("reason") ?: "local",
+                    ) ?: false
+                )
                 else -> result.notImplemented()
             }
         }
@@ -134,7 +181,10 @@ class MainActivity : FlutterActivity() {
                             Log.d("AudioRouter", "onAudioFocusChange: $focusChange")
                             if (focusChange == AudioManager.AUDIOFOCUS_LOSS) {
                                 audioFocusRequest = null
+                                scheduleFocusReacquireAfterLoss(audioManager)
                             } else if (focusChange == AudioManager.AUDIOFOCUS_GAIN && isCallAudioActive) {
+                                cancelPendingFocusReacquire()
+                                focusReacquireAttempts = 0
                                 mainHandler.post {
                                     if (isCallAudioActive) {
                                         ensureLocksHeld()
@@ -178,11 +228,16 @@ class MainActivity : FlutterActivity() {
                 Log.d("AudioRouter", "WakeLock acquired for call")
             }
 
-            // 3. High-Performance WifiLock so WebRTC UDP sockets don't throttle in background
+            // 3. Low-latency WifiLock (API 29+) so WebRTC UDP sockets don't throttle in background
             if (wifiLock == null) {
                 val wifiManager = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
-                @Suppress("DEPRECATION")
-                wifiLock = wifiManager.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "SuryaPath:CallWifiLock").apply {
+                val lockMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    @Suppress("DEPRECATION")
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                wifiLock = wifiManager.createWifiLock(lockMode, "SuryaPath:CallWifiLock").apply {
                     setReferenceCounted(false)
                 }
             }
@@ -225,6 +280,36 @@ class MainActivity : FlutterActivity() {
             }
         } catch (e: Exception) {
             Log.w("AudioRouter", "Error releasing WifiLock: ${e.message}")
+        }
+
+        updateProximityLock(false)
+    }
+
+    private fun updateProximityLock(enable: Boolean) {
+        try {
+            val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
+            if (enable) {
+                if (!powerManager.isWakeLockLevelSupported(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK)) {
+                    return
+                }
+                if (proximityWakeLock == null) {
+                    proximityWakeLock = powerManager.newWakeLock(
+                        PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK,
+                        "SuryaPath:CallProximityWakeLock"
+                    ).apply { setReferenceCounted(false) }
+                }
+                if (proximityWakeLock?.isHeld != true) {
+                    proximityWakeLock?.acquire(2 * 60 * 60 * 1000L)
+                    Log.d("AudioRouter", "Proximity wake lock acquired")
+                }
+            } else {
+                if (proximityWakeLock?.isHeld == true) {
+                    proximityWakeLock?.release()
+                    Log.d("AudioRouter", "Proximity wake lock released")
+                }
+            }
+        } catch (e: Exception) {
+            Log.w("AudioRouter", "updateProximityLock($enable) error: ${e.message}")
         }
     }
 
@@ -423,7 +508,38 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun cancelPendingFocusReacquire() {
+        pendingFocusReacquireRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingFocusReacquireRunnable = null
+    }
+
+    private fun scheduleFocusReacquireAfterLoss(audioManager: AudioManager) {
+        if (!isCallAudioActive || focusReacquireAttempts >= 2) return
+        if (audioManager.mode == AudioManager.MODE_IN_CALL) return
+        cancelPendingFocusReacquire()
+        focusReacquireAttempts++
+        val attempt = focusReacquireAttempts
+        val runnable = Runnable {
+            try {
+                if (!isCallAudioActive || audioFocusRequest != null) return@Runnable
+                if (audioManager.mode == AudioManager.MODE_IN_CALL) return@Runnable
+                Log.d("AudioRouter", "Re-acquiring transient call audio focus after unexpected loss (attempt=$attempt)")
+                acquireCallResources(audioManager)
+                if (audioFocusRequest != null) {
+                    currentSpeakerTarget?.let { target ->
+                        setSpeakerphone(audioManager, target, force = false)
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w("AudioRouter", "scheduleFocusReacquireAfterLoss failed: ${e.message}")
+            }
+        }
+        pendingFocusReacquireRunnable = runnable
+        mainHandler.postDelayed(runnable, 700L)
+    }
+
     private fun cancelPendingReset() {
+        cancelPendingFocusReacquire()
         pendingResetRunnable?.let { mainHandler.removeCallbacks(it) }
         pendingResetRunnable = null
         resetVerifyAttempt = 0
@@ -517,6 +633,17 @@ class MainActivity : FlutterActivity() {
         return try {
             cancelPendingReset()
             cancelPendingRouteVerify()
+            focusReacquireAttempts = 0
+            // Never override an active cellular/SIM call route or mode
+            if (audioManager.mode == AudioManager.MODE_IN_CALL) {
+                lastRouteDebug = "skipped_external_in_call"
+                Log.d("AudioRouter", "setSpeakerphone($enable) skipped: external MODE_IN_CALL active")
+                return false
+            }
+            if (coreTelecomManager?.isCallActive == true) {
+                lastRouteDebug = "delegated_to_core_telecom"
+                return coreTelecomManager?.setSpeaker(enable) ?: false
+            }
             if (!force && isCurrentRouteMatching(audioManager, enable)) {
                 Log.d("AudioRouter", "setSpeakerphone($enable) skipped (already routed)")
                 return true
@@ -555,6 +682,26 @@ class MainActivity : FlutterActivity() {
                             Log.d("AudioRouter", "setCommunicationDevice(SPEAKER) -> $routed")
                         }
                         lastRouteDebug = "spk=true routed=$routed avail=[$availDesc]"
+                        val verifySpeakerModeRunnable = Runnable {
+                            try {
+                                if (isCallAudioActive &&
+                                    currentSpeakerTarget == true &&
+                                    audioManager.mode != AudioManager.MODE_IN_CALL &&
+                                    audioManager.mode != AudioManager.MODE_IN_COMMUNICATION
+                                ) {
+                                    audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+                                    val spkDev = audioManager.availableCommunicationDevices.firstOrNull {
+                                        it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                                    }
+                                    if (spkDev != null) {
+                                        audioManager.setCommunicationDevice(spkDev)
+                                    }
+                                    Log.w("AudioRouter", "Post-route verify: restored MODE_IN_COMMUNICATION for speaker")
+                                }
+                            } catch (_: Exception) {}
+                        }
+                        pendingRouteVerifyRunnable = verifySpeakerModeRunnable
+                        mainHandler.postDelayed(verifySpeakerModeRunnable, 150L)
                     } else {
                         Log.w("AudioRouter", "No TYPE_BUILTIN_SPEAKER in availableCommunicationDevices")
                         lastRouteDebug = "spk=true missing_speaker avail=[$availDesc]"
@@ -599,11 +746,19 @@ class MainActivity : FlutterActivity() {
                         lastRouteDebug = "spk=false cleared_no_target avail=[$availDesc]"
                     }
 
-                    // Async HAL verification on API 31+: if SPEAKER stays latched, re-apply non-speaker route once
+                    // Async HAL verification on API 31+: retry if SPEAKER stays latched OR communicationDevice is null/failed
                     val verifyRouteRunnable = Runnable {
                         try {
+                            if (isCallAudioActive &&
+                                audioManager.mode != AudioManager.MODE_IN_CALL &&
+                                audioManager.mode != AudioManager.MODE_IN_COMMUNICATION
+                            ) {
+                                audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+                            }
                             if (isCallAudioActive && currentSpeakerTarget == false &&
-                                audioManager.communicationDevice?.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                                audioManager.mode != AudioManager.MODE_IN_CALL &&
+                                (audioManager.communicationDevice == null ||
+                                    audioManager.communicationDevice?.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)
                             ) {
                                 if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.S_V2) {
                                     @Suppress("DEPRECATION")
@@ -623,7 +778,7 @@ class MainActivity : FlutterActivity() {
                                     true
                                 }
                                 lastRouteDebug = "$lastRouteDebug;retry=$retryOk"
-                                Log.w("AudioRouter", "Post-route verify: SPEAKER still latched, retry -> $retryOk")
+                                Log.w("AudioRouter", "Post-route verify: route not settled, retry -> $retryOk")
                             }
                         } catch (_: Exception) {}
                     }
@@ -635,11 +790,28 @@ class MainActivity : FlutterActivity() {
                 if (force || currentSpeakerTarget != enable || audioManager.isSpeakerphoneOn != enable) {
                     @Suppress("DEPRECATION")
                     audioManager.isSpeakerphoneOn = enable
+                    if (hasBluetoothConnectPermission()) {
+                        try {
+                            if (!enable && audioManager.isBluetoothScoAvailableOffCall) {
+                                @Suppress("DEPRECATION")
+                                audioManager.startBluetoothSco()
+                                @Suppress("DEPRECATION")
+                                audioManager.isBluetoothScoOn = true
+                            } else if (enable) {
+                                @Suppress("DEPRECATION")
+                                audioManager.stopBluetoothSco()
+                                @Suppress("DEPRECATION")
+                                audioManager.isBluetoothScoOn = false
+                            }
+                        } catch (_: SecurityException) {
+                        } catch (_: Exception) {}
+                    }
                     Log.d("AudioRouter", "Legacy audioManager.isSpeakerphoneOn = $enable")
                 }
                 lastRouteDebug = "legacy=$enable"
             }
             currentSpeakerTarget = enable
+            updateProximityLock(!enable && isCallAudioActive)
 
             // Only boost initial voice call volume once if it starts critically low; avoid clipping on 6-step speaker scales
             if (!hasAppliedInitialVolume) {
@@ -666,6 +838,10 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun applyResetCommands(audioManager: AudioManager) {
+        if (audioManager.mode == AudioManager.MODE_IN_CALL) {
+            Log.d("AudioRouter", "applyResetCommands skipped: external MODE_IN_CALL active")
+            return
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             try {
                 audioManager.clearCommunicationDevice()
@@ -723,10 +899,15 @@ class MainActivity : FlutterActivity() {
         try {
             cancelPendingReset()
             cancelPendingRouteVerify()
+            focusReacquireAttempts = 0
             isCallAudioActive = false
             currentSpeakerTarget = null
             hasAppliedInitialVolume = false
             releaseCallResources(audioManager)
+            if (audioManager.mode == AudioManager.MODE_IN_CALL) {
+                Log.d("AudioRouter", "resetAudio skipped mode/route reset: external MODE_IN_CALL active")
+                return
+            }
             applyResetCommands(audioManager)
             scheduleResetVerify(audioManager)
             Log.d("AudioRouter", "resetAudio completed")
@@ -817,8 +998,19 @@ class MainActivity : FlutterActivity() {
             } else {
                 emptyList()
             }
+            val hasBtRouteDevice = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && (
+                audioManager.communicationDevice?.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                    audioManager.availableCommunicationDevices.any {
+                        it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                            it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+                    }
+                )
             @Suppress("DEPRECATION")
-            val scoOn = audioManager.isBluetoothScoOn
+            val scoOn = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !hasBtRouteDevice) {
+                false
+            } else {
+                audioManager.isBluetoothScoOn
+            }
             @Suppress("DEPRECATION")
             val wiredOn = audioManager.isWiredHeadsetOn
 
@@ -928,7 +1120,7 @@ class MainActivity : FlutterActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             unregisterAudioDeviceCallback()
         }
-        if (!isChangingConfigurations) {
+        if (!isChangingConfigurations && !(isCallAudioActive && !isFinishing)) {
             try {
                 val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
                 resetAudio(audioManager)

@@ -4,6 +4,7 @@ import 'package:get/get.dart';
 import 'package:astro_astrologer/core/constants/app_urls.dart';
 import 'package:astro_astrologer/core/services/network/api_client.dart';
 import 'package:astro_astrologer/core/utils/logger.dart';
+import 'package:astro_astrologer/core/utils/call_time_utils.dart';
 import 'package:astro_astrologer/core/utils/custom_snackbar.dart';
 import 'package:astro_astrologer/core/services/callkit_service.dart';
 import 'package:astro_astrologer/core/services/local_notification_service.dart';
@@ -17,6 +18,7 @@ import 'package:astro_astrologer/routes/app_routes.dart';
 import 'package:astro_astrologer/routes/route_helper.dart';
 import 'package:astro_astrologer/core/services/websocket/websocket_service.dart';
 import 'package:astro_astrologer/core/services/diagnostics/audio_debug_logger.dart';
+import 'package:astro_astrologer/core/services/webrtc/call_recovery_guards.dart';
 import 'package:astro_astrologer/core/services/storage/shared_prefs.dart';
 
 class CallWebRTCController extends GetxController {
@@ -234,21 +236,47 @@ class CallWebRTCController extends GetxController {
     return 'Could not connect call audio. Please try again.';
   }
 
-  Future<bool> acceptCallDirect() async {
+  Future<bool> acceptCallDirect({bool skipFetch = false}) async {
+    final int? sid = _orchestrator.sessionId;
     String sdp = _orchestrator.session.incomingOfferSdp ?? '';
-    if (sdp.isEmpty && _orchestrator.sessionId != null) {
+    if (!skipFetch && sdp.isEmpty && sid != null) {
       sdp = await fetchOfferSdpFromCurrentSession() ?? '';
     }
     if (sdp.isNotEmpty) {
       return await acceptCall(sdp);
     }
-    if (_orchestrator.status.value == CallStatus.ongoing && _orchestrator.webrtcService.peerConnection != null) {
+    if (_orchestrator.status.value == CallStatus.ongoing &&
+        _orchestrator.webrtcService.peerConnection != null &&
+        _orchestrator.webrtcService.pcSessionId == sid) {
       debugPrint('[CallWebRTCController] acceptCallDirect: WebRTC already active.');
       return true;
     }
-    Logger.e('acceptCallDirect failed: No offer SDP available.');
-    AudioDebugLogger.instance.logAsync('CallWebRTC', 'accept_direct_no_sdp', extra: {'sessionId': _orchestrator.sessionId});
-    _orchestrator.session.cleanUp();
+    Logger.e('acceptCallDirect failed: No offer SDP available (session=$sid).');
+    AudioDebugLogger.instance.logAsync(
+      'CallWebRTC',
+      'accept_direct_no_sdp',
+      extra: {'sessionId': sid, 'skipFetch': skipFetch},
+    );
+    if (sid != null && sid > 0) {
+      LocalNotificationService.markSessionCancelled(sid.toString());
+    }
+    final bool wasVisible = _orchestrator.isCallScreenVisible;
+    CallkitService.resetAcceptedFlags();
+    _orchestrator.session.cleanUp(markSessionEnded: true);
+    if (wasVisible ||
+        Get.currentRoute == '/CallScreen' ||
+        Get.currentRoute == '/call-screen' ||
+        Get.currentRoute == AppRoutes.callScreen) {
+      if (Get.isDialogOpen ?? false) Get.back();
+      if (Get.previousRoute.isNotEmpty &&
+          Get.previousRoute != '/' &&
+          Get.previousRoute != AppRoutes.splash) {
+        Get.back();
+      } else {
+        Get.offAllNamed(RouteHelper.getDashboardRoute());
+      }
+    }
+    CustomSnackBar.showInfo('Call ended or no longer available.');
     return false;
   }
 
@@ -345,20 +373,99 @@ class CallWebRTCController extends GetxController {
   }
 
   Future<String?> fetchOfferSdpFromCurrentSession() async {
-    try {
-      final response = await _apiClient.get(
-        AppUrls.currentCallSession,
-        handleError: false,
-        showErrorScreen: false,
-      );
-      if (response.isSuccess && response.body != null) {
-        final bodyMap = response.body;
-        final session = bodyMap is Map ? (bodyMap['session'] ?? bodyMap['data']?['session']) : null;
-        if (session != null) {
-          return session['offer']?.toString() ?? session['offer_sdp']?.toString() ?? session['consumer_sdp']?.toString();
+    final sw = Stopwatch()..start();
+    for (int attempt = 0; attempt < 2; attempt++) {
+      try {
+        final response = await _apiClient.get(
+          AppUrls.currentCallSession,
+          handleError: false,
+          showErrorScreen: false,
+        );
+        if (response.isSuccess && response.body != null) {
+          final bodyMap = response.body;
+          final session = bodyMap is Map
+              ? (bodyMap['session'] ?? bodyMap['data']?['session'])
+              : null;
+          if (session is Map) {
+            final serverStatus =
+                session['status']?.toString().toLowerCase() ?? '';
+            final serverSid = int.tryParse(session['id']?.toString() ?? '');
+            final offer = session['offer']?.toString() ??
+                session['offer_sdp']?.toString() ??
+                session['consumer_sdp']?.toString();
+            AudioDebugLogger.instance.logAsync(
+              'CallWebRTC',
+              'fetch_current_session_offer',
+              captureSnapshot: false,
+              extra: {
+                'attempt': attempt + 1,
+                'ms': sw.elapsedMilliseconds,
+                'expectedSid': _orchestrator.sessionId,
+                'serverSid': serverSid,
+                'status': serverStatus,
+                'hasOffer': offer != null && offer.isNotEmpty,
+              },
+            );
+            if (serverStatus == 'completed' ||
+                serverStatus == 'cancelled' ||
+                serverStatus == 'rejected' ||
+                serverStatus == 'missed' ||
+                serverStatus == 'ended') {
+              return null;
+            }
+            final expectedSid = _orchestrator.sessionId;
+            if (expectedSid != null &&
+                expectedSid > 0 &&
+                serverSid != null &&
+                serverSid > 0 &&
+                serverSid != expectedSid) {
+              return null;
+            }
+            if (offer != null && offer.isNotEmpty) {
+              return offer;
+            }
+            if (attempt == 0) {
+              await Future.delayed(const Duration(milliseconds: 400));
+              continue;
+            }
+            return null;
+          }
+        }
+        AudioDebugLogger.instance.logAsync(
+          'CallWebRTC',
+          'fetch_current_session_offer',
+          captureSnapshot: false,
+          extra: {
+            'attempt': attempt + 1,
+            'ms': sw.elapsedMilliseconds,
+            'expectedSid': _orchestrator.sessionId,
+            'ok': response.isSuccess,
+            'hasOffer': false,
+          },
+        );
+        if (!response.isSuccess && attempt == 0) {
+          await Future.delayed(const Duration(milliseconds: 400));
+          continue;
+        }
+        return null;
+      } catch (e) {
+        AudioDebugLogger.instance.logAsync(
+          'CallWebRTC',
+          'fetch_current_session_offer',
+          captureSnapshot: false,
+          extra: {
+            'attempt': attempt + 1,
+            'ms': sw.elapsedMilliseconds,
+            'expectedSid': _orchestrator.sessionId,
+            'err': e.toString(),
+          },
+        );
+        if (attempt == 0) {
+          await Future.delayed(const Duration(milliseconds: 400));
+          continue;
         }
       }
-    } catch (e) {}
+    }
     return null;
   }
 
@@ -495,14 +602,22 @@ class CallWebRTCController extends GetxController {
             }
           } else if (sessionStatus == 'ongoing' || isLocallyActive) {
             final startedAtStr = session['started_at']?.toString();
-            if (startedAtStr != null) {
-              final startedAt = DateTime.tryParse(startedAtStr)?.toLocal();
-              if (startedAt != null) {
-                _orchestrator.durationSeconds.value = DateTime.now().difference(startedAt).inSeconds;
-                _orchestrator.session.startCallTimer(startedAtMillis: startedAt.millisecondsSinceEpoch);
-              } else {
-                _orchestrator.session.startCallTimer();
+            final parsedStart = CallTimeUtils.parseServerTimestamp(startedAtStr);
+            if (parsedStart != null) {
+              final safeStart = CallTimeUtils.safeStartedAt(
+                parsedStart,
+                fallbackSeconds: _orchestrator.durationSeconds.value,
+              );
+              final elapsed = CallTimeUtils.computeElapsedSeconds(
+                safeStart,
+                fallbackSeconds: _orchestrator.durationSeconds.value,
+              );
+              if (elapsed > _orchestrator.durationSeconds.value) {
+                _orchestrator.durationSeconds.value = elapsed;
               }
+              _orchestrator.session.startCallTimer(
+                startedAtMillis: safeStart.millisecondsSinceEpoch,
+              );
             } else {
               _orchestrator.session.startCallTimer();
             }
@@ -526,7 +641,13 @@ class CallWebRTCController extends GetxController {
                   } catch (e) {
                     Logger.e('CallWebRTCController: Failed to acceptOffer during resume -> $e');
                   }
-                } else {
+                } else if (CallRecoveryGuards.shouldAllowCalleeSessionOfferRecovery(
+                  hasEverConnected: _orchestrator.webrtcService.hasEverConnected,
+                  isAccepting: isAccepting,
+                  isHandlingAcceptedCall: CallkitService.isHandlingAcceptedCall,
+                  hasPendingOffer:
+                      (_orchestrator.session.incomingOfferSdp ?? '').isNotEmpty,
+                )) {
                   try {
                     final newOffer = await _orchestrator.webrtcService.createOffer(_orchestrator.sessionId!);
                     await _apiClient.post(
@@ -539,6 +660,16 @@ class CallWebRTCController extends GetxController {
                   } catch (e) {
                     Logger.e('CallWebRTCController: Failed to renegotiate active call session -> $e');
                   }
+                } else {
+                  AudioDebugLogger.instance.logAsync(
+                    'CallWebRTC',
+                    'callee_resume_offer_skipped_glare_guard',
+                    captureSnapshot: false,
+                    extra: {
+                      'sessionId': _orchestrator.sessionId,
+                      'hasEverConnected': _orchestrator.webrtcService.hasEverConnected,
+                    },
+                  );
                 }
               }
             }
@@ -569,10 +700,12 @@ class CallWebRTCController extends GetxController {
               title: '${_orchestrator.session.consumerName} • Active Call',
               body: 'Tap to return to call session',
               startedAtMillis: () {
-                if (startedAtStr != null) {
-                  String isoUtc = startedAtStr.trim().replaceAll(' ', 'T');
-                  if (!isoUtc.endsWith('Z') && !isoUtc.contains('+') && !isoUtc.contains('-')) isoUtc += 'Z';
-                  return DateTime.tryParse(isoUtc)?.toLocal().millisecondsSinceEpoch;
+                final parsed = CallTimeUtils.parseServerTimestamp(startedAtStr);
+                if (parsed != null) {
+                  return CallTimeUtils.safeStartedAt(
+                    parsed,
+                    fallbackSeconds: _orchestrator.durationSeconds.value,
+                  ).millisecondsSinceEpoch;
                 }
                 return null;
               }(),

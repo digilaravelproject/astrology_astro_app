@@ -96,10 +96,10 @@ class CallWsHandler {
                   : (int.tryParse(session['id']?.toString() ?? '') ?? 0))
               : 0;
 
-      // Only cancel call notifications & bubbles if this event matches the active call (or none is active)
+      // Only cancel call bubble if this event matches the active bubble session
       final activeBubbleSid = FloatingCallBubble.sessionId;
-      if (sessionId == 0 || activeBubbleSid == null || activeBubbleSid == sessionId) {
-        FloatingCallBubble.dismiss(stopForegroundService: true);
+      if (sessionId != 0 && activeBubbleSid == sessionId) {
+        FloatingCallBubble.dismiss(stopForegroundService: false);
       }
 
       if (sessionId != 0) {

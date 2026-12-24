@@ -2,6 +2,7 @@ import 'package:astro_astrologer/features/chat/presentation/widgets/floating_cha
 import 'package:astro_astrologer/features/call/presentation/widgets/floating_call_bubble.dart';
 import 'package:astro_astrologer/core/services/foreground_task_service.dart';
 import 'package:astro_astrologer/features/chat/presentation/pages/assistance_chat_room_screen.dart';
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:device_info_plus/device_info_plus.dart';
@@ -217,15 +218,20 @@ class FCMNotificationService {
             FloatingChatBubble.dismiss(stopForegroundService: false);
             return;
           }
-          LocalNotificationService.cancelOngoingCallNotification(parsedSessionId);
           final activeCallSid = Get.isRegistered<CallController>()
               ? Get.find<CallController>().sessionId
               : null;
           final matchesActiveCall = activeCallSid == null ||
               (parsedSessionId > 0 && parsedSessionId == activeCallSid);
           if (isCallEvent && matchesActiveCall) {
-            FloatingCallBubble.dismiss(stopForegroundService: true);
-            try { ForegroundTaskService.stopService(); } catch (_) {}
+            LocalNotificationService.cancelOngoingCallNotification(parsedSessionId);
+            FloatingCallBubble.dismiss(stopForegroundService: false);
+            try {
+              ForegroundTaskService.stopService(
+                ownerType: 'Call',
+                expectedSessionId: parsedSessionId > 0 ? parsedSessionId : activeCallSid,
+              );
+            } catch (_) {}
             if (Get.isRegistered<CallController>()) {
               Get.find<CallController>().session.handleCallDismissed(
                 reason ?? 'cancelled',
@@ -245,15 +251,20 @@ class FCMNotificationService {
             CallkitService.endCall(parsedSessionId.toString());
           }
           LocalNotificationService.cancelOngoingLiveNotification(parsedSessionId);
-          LocalNotificationService.cancelOngoingCallNotification(parsedSessionId);
           final activeCallSid = Get.isRegistered<CallController>()
               ? Get.find<CallController>().sessionId
               : null;
           final matchesActiveCall = activeCallSid == null ||
               (parsedSessionId > 0 && parsedSessionId == activeCallSid);
           if (matchesActiveCall) {
-            FloatingCallBubble.dismiss(stopForegroundService: true);
-            try { ForegroundTaskService.stopService(); } catch (_) {}
+            LocalNotificationService.cancelOngoingCallNotification(parsedSessionId);
+            FloatingCallBubble.dismiss(stopForegroundService: false);
+            try {
+              ForegroundTaskService.stopService(
+                ownerType: 'Call',
+                expectedSessionId: parsedSessionId > 0 ? parsedSessionId : activeCallSid,
+              );
+            } catch (_) {}
             if (Get.isRegistered<CallController>()) {
               Get.find<CallController>().session.handleCallEnded(message.data);
             }
@@ -261,8 +272,22 @@ class FCMNotificationService {
           return;
         } else if (type == 'PACKAGE_EXHAUSTED' || type == 'package') {
           if (parsedSessionId > 0) {
-            FloatingChatBubble.dismiss(stopForegroundService: true);
-            FloatingCallBubble.dismiss(stopForegroundService: true);
+            FloatingChatBubble.dismiss(stopForegroundService: false);
+            try {
+              ForegroundTaskService.stopService(ownerType: 'Chat');
+            } catch (_) {}
+            final activeCallSid = Get.isRegistered<CallController>()
+                ? Get.find<CallController>().sessionId
+                : null;
+            if (activeCallSid == null || activeCallSid == parsedSessionId) {
+              FloatingCallBubble.dismiss(stopForegroundService: false);
+              try {
+                ForegroundTaskService.stopService(
+                  ownerType: 'Call',
+                  expectedSessionId: parsedSessionId,
+                );
+              } catch (_) {}
+            }
           }
           return;
         }
@@ -491,6 +516,9 @@ class FCMNotificationService {
         debugPrint(
           '[FCM_SERVICE] Device token registered response | Status: ${response.statusCode} | Success: ${response.isSuccess}',
         );
+        if (Platform.isIOS) {
+          unawaited(CallkitService.syncVoipToken());
+        }
       } catch (e, stackTrace) {
         debugPrint(
           '[FCM_SERVICE] Failed to register device token error: $e\n$stackTrace',

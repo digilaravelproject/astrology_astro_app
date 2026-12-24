@@ -11,6 +11,7 @@ import 'package:astro_astrologer/core/services/foreground_task_service.dart';
 import 'package:astro_astrologer/features/call/presentation/controllers/call_controller.dart';
 import 'package:astro_astrologer/core/widgets/custom_image_widget.dart';
 import 'package:astro_astrologer/routes/app_routes.dart';
+import 'package:astro_astrologer/core/utils/call_time_utils.dart';
 
 class FloatingCallBubble {
   static int? sessionId;
@@ -208,51 +209,18 @@ class _FloatingCallBubbleWidgetState extends State<FloatingCallBubbleWidget> {
     super.dispose();
   }
 
-  DateTime? _parseSmartDate(dynamic input) {
-    if (input == null) return null;
-    if (input is DateTime) return input;
-    final dateStr = input.toString().trim();
-    if (dateStr.isEmpty) return null;
-
-    DateTime? parsed;
-    try {
-      parsed = DateTime.tryParse(dateStr.replaceAll(' ', 'T'));
-    } catch (_) {}
-
-    if (parsed == null) {
-      try {
-        parsed = DateTime.tryParse(dateStr);
-      } catch (_) {}
-    }
-
-    if (parsed == null) return null;
-
-    final now = DateTime.now();
-
-    if (parsed.isAfter(now)) {
-      String isoUtc = dateStr.replaceAll(' ', 'T');
-      if (!isoUtc.endsWith('Z') && !isoUtc.contains('+')) {
-        isoUtc += 'Z';
-      }
-      final utcDate = DateTime.tryParse(isoUtc)?.toLocal();
-      if (utcDate != null && !utcDate.isAfter(now)) {
-        return utcDate;
-      }
-      final offsetDate = parsed.subtract(now.timeZoneOffset);
-      if (!offsetDate.isAfter(now)) {
-        return offsetDate;
-      }
-    }
-
-    return parsed;
-  }
+  DateTime? _parseSmartDate(dynamic input) =>
+      CallTimeUtils.parseServerTimestamp(input);
 
   void _startTimer(String? startedAtStr) {
     _timer?.cancel();
     void updateDuration() {
       final startedAt = _parseSmartDate(startedAtStr);
       if (startedAt != null) {
-        final diff = DateTime.now().difference(startedAt).inSeconds;
+        final diff = CallTimeUtils.computeElapsedSeconds(
+          startedAt,
+          fallbackSeconds: _elapsedSeconds.value,
+        );
         if (diff > 0) {
           _elapsedSeconds.value = diff;
         } else {
@@ -272,11 +240,8 @@ class _FloatingCallBubbleWidgetState extends State<FloatingCallBubbleWidget> {
     });
   }
 
-  String _formatDuration(int totalSeconds) {
-    final int minutes = totalSeconds ~/ 60;
-    final int seconds = totalSeconds % 60;
-    return '${minutes.toString().padLeft(2, '0')}:${seconds.toString().padLeft(2, '0')}';
-  }
+  String _formatDuration(int totalSeconds) =>
+      CallTimeUtils.formatDuration(totalSeconds);
 
   Widget _buildInitialAvatar(String name) {
     final String initial =

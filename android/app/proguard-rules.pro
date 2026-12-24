@@ -27,6 +27,12 @@
 -keep class org.webrtc.** { *; }
 -dontwarn org.webrtc.**
 
+# CallKit Incoming & Core-Telecom (Phase 5A)
+-keep class com.hiennv.flutter_callkit_incoming.** { *; }
+-dontwarn com.hiennv.flutter_callkit_incoming.**
+-keep class androidx.core.telecom.** { *; }
+-dontwarn androidx.core.telecom.**
+
 # Generic keeping of models if needed
 -keepattributes *Annotation*
 -keepattributes Signature

@@ -114,8 +114,32 @@ class ForegroundTaskService {
   static final RxInt globalElapsedSeconds = 0.obs;
   static Future<void> _fgsChain = Future<void>.value();
   static String? _lastStartedType;
+  static int? _lastStartedSessionId;
   static DateTime? _lastStartedAt;
   static bool lastStartFailed = false;
+
+  static String? get activeOwnerType => _lastStartedType;
+  static int? get activeOwnerSessionId => _lastStartedSessionId;
+
+  /// Pure ownership predicate for stopping FGS safely without killing another active Call/Live service.
+  static bool shouldAllowStop({
+    required String? activeType,
+    required int? activeSessionId,
+    String? ownerType,
+    int? expectedSessionId,
+  }) {
+    if (activeType == null) return true;
+    if (ownerType != null && ownerType != activeType) return false;
+    if (ownerType != null &&
+        expectedSessionId != null &&
+        expectedSessionId > 0 &&
+        activeSessionId != null &&
+        activeSessionId > 0 &&
+        expectedSessionId != activeSessionId) {
+      return false;
+    }
+    return true;
+  }
 
   static Future<T> _enqueueFgs<T>(Future<T> Function() op) {
     final completer = Completer<T>();
@@ -193,6 +217,7 @@ class ForegroundTaskService {
     required String type, // 'Chat', 'Call', or 'Live'
     DateTime? startedAt,
     bool allowStart = true,
+    int? sessionId,
   }) {
     // Only WebRTC audio calls and LiveKit broadcasting sessions require an OS-level ForegroundService.
     // Chat sessions must NOT start a ForegroundService because Android 14+ restricts background FGS and crashes.
@@ -211,9 +236,11 @@ class ForegroundTaskService {
         final previousType = _lastStartedType ??
             await FlutterForegroundTask.getData<String>(key: 'sessionType');
 
-        // Default to now if not provided
-        final startTimeMillis =
-            (startedAt ?? DateTime.now()).millisecondsSinceEpoch;
+        // Default to now and clamp future timestamps so timers never go negative
+        final now = DateTime.now();
+        final resolvedStartedAt =
+            (startedAt != null && !startedAt.isAfter(now)) ? startedAt : now;
+        final startTimeMillis = resolvedStartedAt.millisecondsSinceEpoch;
 
         await FlutterForegroundTask.saveData(
           key: 'startedAt',
@@ -280,10 +307,14 @@ class ForegroundTaskService {
               );
               if (result is ServiceRequestSuccess) {
                 _lastStartedType = type;
+                _lastStartedSessionId = sessionId;
                 _lastStartedAt = DateTime.now();
               }
             } else {
               action = 'update';
+              if (sessionId != null && sessionId > 0) {
+                _lastStartedSessionId = sessionId;
+              }
               FlutterForegroundTask.sendDataToTask({
                 'startedAt': startTimeMillis,
                 'sessionType': type,
@@ -313,11 +344,13 @@ class ForegroundTaskService {
             );
             if (result is ServiceRequestSuccess) {
               _lastStartedType = type;
+              _lastStartedSessionId = sessionId;
               _lastStartedAt = DateTime.now();
             }
           }
           if (result is ServiceRequestFailure) {
             _lastStartedType = null;
+            _lastStartedSessionId = null;
             _lastStartedAt = null;
             lastStartFailed = true;
             final errStr = result.error.toString();
@@ -373,11 +406,38 @@ class ForegroundTaskService {
     FlutterForegroundTask.addTaskDataCallback(callback);
   }
 
-  static Future<void> stopService() {
+  static void removeTaskDataListener(Function(dynamic) callback) {
+    FlutterForegroundTask.removeTaskDataCallback(callback);
+  }
+
+  static Future<void> stopService({
+    String? ownerType,
+    int? expectedSessionId,
+  }) {
     return _enqueueFgs(() async {
       try {
+        if (!shouldAllowStop(
+          activeType: _lastStartedType,
+          activeSessionId: _lastStartedSessionId,
+          ownerType: ownerType,
+          expectedSessionId: expectedSessionId,
+        )) {
+          AudioDebugLogger.instance.logAsync(
+            'ForegroundTask',
+            'stop_skipped_owner_mismatch',
+            captureSnapshot: false,
+            extra: {
+              'activeType': _lastStartedType,
+              'activeSid': _lastStartedSessionId,
+              'reqOwner': ownerType,
+              'reqSid': expectedSessionId,
+            },
+          );
+          return;
+        }
         globalElapsedSeconds.value = 0;
         _lastStartedType = null;
+        _lastStartedSessionId = null;
         _lastStartedAt = null;
         lastStartFailed = false;
         if (await FlutterForegroundTask.isRunningService) {

@@ -560,6 +560,20 @@ class _LiveRoomScreenState extends State<LiveRoomScreen>
       _room = room;
 
       final listener = room.createListener();
+      listener.on<RoomReconnectingEvent>((event) {
+        AudioDebugLogger.instance.logAsync(
+          'LiveKit',
+          'reconnecting',
+          extra: {'sessionId': widget.session.id},
+        );
+      });
+      listener.on<RoomReconnectedEvent>((event) {
+        AudioDebugLogger.instance.logAsync(
+          'LiveKit',
+          'reconnected',
+          extra: {'sessionId': widget.session.id},
+        );
+      });
       listener.on<LocalTrackPublishedEvent>((event) {
         _reportMediaStatus(event.publication, 'on');
       });

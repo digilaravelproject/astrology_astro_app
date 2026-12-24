@@ -8,6 +8,7 @@ import 'package:astro_astrologer/core/services/foreground_task_service.dart';
 import 'package:astro_astrologer/features/chat/presentation/widgets/floating_chat_bubble.dart';
 import 'package:astro_astrologer/features/call/presentation/controllers/call_controller.dart';
 import 'package:astro_astrologer/features/call/presentation/pages/call_screen.dart';
+import 'package:astro_astrologer/features/call/presentation/widgets/floating_call_bubble.dart';
 import 'package:astro_astrologer/features/live/presentation/widgets/floating_live_bubble.dart';
 import 'package:astro_astrologer/features/live/presentation/controllers/live_controller.dart';
 import 'package:astro_astrologer/features/live/presentation/pages/live_schedule_screen.dart';
@@ -87,7 +88,7 @@ class LocalNotificationService {
           'Incoming Call',
           description: 'Incoming audio/video call alerts',
           importance: Importance.max,
-          sound: RawResourceAndroidNotificationSound('call_ringtone'),
+          sound: RawResourceAndroidNotificationSound('incoming_ring_sound'),
           playSound: true,
         ),
       );
@@ -364,9 +365,17 @@ class LocalNotificationService {
             currentStatus == CallStatus.idle) {
           debugPrint('[LocalNotificationService] Stale call tapped ($currentStatus), skipping...');
         } else if (currentStatus == CallStatus.ongoing) {
-          AppPermissionService.ensureMicrophonePermission().then((allowed) {
-            if (allowed) Get.toNamed(AppRoutes.callScreen);
-          });
+          if (!callController.isCallScreenVisible &&
+              Get.currentRoute != AppRoutes.callScreen) {
+            AppPermissionService.isMicrophoneGranted().then((alreadyGranted) async {
+              final allowed = alreadyGranted ||
+                  await AppPermissionService.ensureMicrophonePermission();
+              if (allowed && Get.currentRoute != AppRoutes.callScreen) {
+                FloatingCallBubble.dismiss(stopForegroundService: false);
+                Get.toNamed(AppRoutes.callScreen);
+              }
+            });
+          }
         } else if (currentStatus == CallStatus.ringing) {
           // If they tap a notification while ringing, trigger CallKit
           final String name = (callController.consumerName != null && callController.consumerName!.isNotEmpty) ? callController.consumerName! : 'User';
@@ -536,9 +545,14 @@ class LocalNotificationService {
       try { await _notificationsPlugin.cancel(sessionId + 100000); } catch (_) {}
       try { await _notificationsPlugin.cancel(sessionId + 200000); } catch (_) {}
     }
-    try {
-      await ForegroundTaskService.stopService();
-    } catch (_) {}
+    if (sessionId != null && sessionId > 0) {
+      try {
+        await ForegroundTaskService.stopService(
+          ownerType: 'Call',
+          expectedSessionId: sessionId,
+        );
+      } catch (_) {}
+    }
   }
 
   static Future<void> showOngoingCallNotification({
@@ -547,7 +561,11 @@ class LocalNotificationService {
     required String body,
     int? startedAtMillis,
   }) async {
-    final int startTime = startedAtMillis ?? DateTime.now().millisecondsSinceEpoch;
+    final int nowMillis = DateTime.now().millisecondsSinceEpoch;
+    final int startTime =
+        (startedAtMillis != null && startedAtMillis <= nowMillis)
+            ? startedAtMillis
+            : nowMillis;
     final AndroidNotificationDetails androidDetails = AndroidNotificationDetails(
       'active_consultation_foreground_channel_v3',
       'Active Consultation Service',

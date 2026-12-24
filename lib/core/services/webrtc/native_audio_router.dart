@@ -83,6 +83,25 @@ class NativeAudioRouter {
     }
   }
 
+  static final StreamController<int> audioFocusStream =
+      StreamController<int>.broadcast();
+
+  static void emitAudioFocus(int focusCode) {
+    if (!audioFocusStream.isClosed) {
+      audioFocusStream.add(focusCode);
+    }
+  }
+
+  /// Enables/disables the Android proximity screen-off wake lock (for earpiece calls).
+  static Future<void> setProximityEnabled(bool enable) async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _channel.invokeMethod('setProximityEnabled', {'enable': enable});
+    } catch (e) {
+      debugPrint('[NativeAudioRouter] Error calling setProximityEnabled: $e');
+    }
+  }
+
   /// Registers a handler for read-only native audio callbacks (e.g. audio focus changes).
   static void setAudioEventHandler(
     Future<dynamic> Function(MethodCall call)? handler,

@@ -1,5 +1,6 @@
 import 'dart:ui';
 import 'package:flutter/material.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:astro_astrologer/core/widgets/custom_image_widget.dart';
 import 'package:astro_astrologer/core/enums/session_status_enums.dart';
 import 'package:get/get.dart';
@@ -11,6 +12,7 @@ import 'package:astro_astrologer/core/services/websocket/websocket_service.dart'
 import 'package:astro_astrologer/core/services/callkit_service.dart';
 import 'package:astro_astrologer/features/call/presentation/widgets/floating_call_bubble.dart';
 import 'package:astro_astrologer/routes/route_helper.dart';
+import 'package:astro_astrologer/core/utils/call_time_utils.dart';
 
 class CallScreen extends StatefulWidget {
   const CallScreen({super.key});
@@ -27,6 +29,8 @@ class _CallScreenState extends State<CallScreen> {
     super.initState();
     controller = Get.find<CallController>();
     controller.isCallScreenVisible = true;
+    // Keep screen awake during active call UI; native proximity lock turns screen off near ear
+    try { WakelockPlus.enable(); } catch (_) {}
     // Use postFrameCallback to avoid setState-during-build error
     WidgetsBinding.instance.addPostFrameCallback((_) {
       FloatingCallBubble.dismiss(stopForegroundService: false);
@@ -38,6 +42,7 @@ class _CallScreenState extends State<CallScreen> {
 
   @override
   void dispose() {
+    try { WakelockPlus.disable(); } catch (_) {}
     controller.isCallScreenVisible = false;
     // Minimize to bubble if the call is still active
     if (controller.status.value.name == 'ongoing' ||
@@ -89,12 +94,9 @@ class _CallScreenState extends State<CallScreen> {
       child: Scaffold(
         body: Obx(() {
         final status = controller.status.value;
-        final minutes = (controller.durationSeconds.value ~/ 60)
-            .toString()
-            .padLeft(2, '0');
-        final seconds = (controller.durationSeconds.value % 60)
-            .toString()
-            .padLeft(2, '0');
+        final formattedTime = CallTimeUtils.formatDuration(
+          controller.durationSeconds.value,
+        );
 
         return Stack(
           fit: StackFit.expand,
@@ -192,7 +194,7 @@ class _CallScreenState extends State<CallScreen> {
                             const SizedBox(height: 12),
                             if (status == CallStatus.ongoing) ...[
                               Text(
-                                '$minutes:$seconds',
+                                formattedTime,
                                 style: const TextStyle(
                                   color: Colors.white,
                                   fontSize: 38,

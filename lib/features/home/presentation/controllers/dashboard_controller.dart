@@ -216,22 +216,22 @@ class DashboardController extends GetxController with WidgetsBindingObserver {
               }
             }
           } else {
-            FloatingChatBubble.dismiss(stopForegroundService: true);
-            FloatingCallBubble.dismiss(stopForegroundService: true);
-            LocalNotificationService.cancelOngoingCallNotification(sessionId is int ? sessionId : null);
-            try { ForegroundTaskService.stopService(); } catch (_) {}
+            FloatingChatBubble.dismiss(stopForegroundService: false);
+            if (ForegroundTaskService.activeOwnerType == 'Chat') {
+              try { ForegroundTaskService.stopService(ownerType: 'Chat'); } catch (_) {}
+            }
           }
         } else {
-          FloatingChatBubble.dismiss(stopForegroundService: true);
-          FloatingCallBubble.dismiss(stopForegroundService: true);
-          LocalNotificationService.cancelOngoingCallNotification(null);
-          try { ForegroundTaskService.stopService(); } catch (_) {}
+          FloatingChatBubble.dismiss(stopForegroundService: false);
+          if (ForegroundTaskService.activeOwnerType == 'Chat') {
+            try { ForegroundTaskService.stopService(ownerType: 'Chat'); } catch (_) {}
+          }
         }
       } else {
-        FloatingChatBubble.dismiss(stopForegroundService: true);
-        FloatingCallBubble.dismiss(stopForegroundService: true);
-        LocalNotificationService.cancelOngoingCallNotification(null);
-        try { ForegroundTaskService.stopService(); } catch (_) {}
+        FloatingChatBubble.dismiss(stopForegroundService: false);
+        if (ForegroundTaskService.activeOwnerType == 'Chat') {
+          try { ForegroundTaskService.stopService(ownerType: 'Chat'); } catch (_) {}
+        }
       }
     } catch (e) {
       debugPrint("Error checking active session: $e");

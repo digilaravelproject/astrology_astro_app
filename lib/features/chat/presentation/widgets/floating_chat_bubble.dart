@@ -132,7 +132,7 @@ class FloatingChatBubble {
       } else {
         // For ringing/initiated, if we want to show a waiting state notification, we could.
         // For now, we only show persistent notification for ongoing session.
-        await ForegroundTaskService.stopService();
+        await ForegroundTaskService.stopService(ownerType: 'Chat');
       }
     } catch (e) {
       debugPrint("FloatingChatBubble show notification error: $e");
@@ -150,7 +150,7 @@ class FloatingChatBubble {
 
     if (stopForegroundService) {
       try {
-        await ForegroundTaskService.stopService();
+        await ForegroundTaskService.stopService(ownerType: 'Chat');
       } catch (_) {}
     }
   }

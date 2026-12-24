@@ -4,6 +4,7 @@ import 'package:astro_astrologer/core/services/foreground_task_service.dart';
 import 'package:astro_astrologer/core/enums/session_status_enums.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_callkit_incoming/entities/entities.dart';
 import 'package:flutter_callkit_incoming/flutter_callkit_incoming.dart';
@@ -141,6 +142,9 @@ class CallkitService {
       return;
     }
     _isInitialized = true;
+    if (Platform.isIOS) {
+      unawaited(syncVoipToken());
+    }
     _eventSubscription?.cancel();
     _eventSubscription = FlutterCallkitIncoming.onEvent.listen((CallEvent? event) async {
       switch (event) {
@@ -496,12 +500,21 @@ class CallkitService {
 
         case CallEventActionCallEnded():
           debugPrint('CallKit: Call Ended');
+          final endedId = event.callKitParams.id;
           AudioDebugLogger.instance.logAsync(
             'CallKit',
             'CallEventActionCallEnded',
-            extra: {'sessionId': event.callKitParams.id},
+            extra: {'sessionId': endedId},
           );
-          if (isHandlingAcceptedCall || (Get.isRegistered<CallController>() && Get.find<CallController>().status.value == CallStatus.ongoing)) {
+          final activeCtrl = Get.isRegistered<CallController>() ? Get.find<CallController>() : null;
+          if (activeCtrl != null &&
+              activeCtrl.sessionId != null &&
+              endedId.isNotEmpty &&
+              endedId != activeCtrl.sessionId.toString()) {
+            debugPrint('CallKit: Ignoring CallEnded for stale session $endedId (active=${activeCtrl.sessionId})');
+            break;
+          }
+          if (isHandlingAcceptedCall || (activeCtrl != null && activeCtrl.status.value == CallStatus.ongoing)) {
             debugPrint('CallKit: Call is currently ongoing in app. Ignoring CallKit CallEnded event.');
             break;
           }
@@ -529,10 +542,38 @@ class CallkitService {
           }
           break;
 
+        case CallEventActionDidUpdateDevicePushTokenVoip():
+          if (Platform.isIOS) {
+            unawaited(syncVoipToken());
+          }
+          break;
+
         default:
           break;
       }
     });
+  }
+
+  /// Phase 5C: Upload the iOS PushKit VoIP token to the backend (no-op on Android).
+  static Future<void> syncVoipToken() async {
+    if (!Platform.isIOS) return;
+    try {
+      final voipToken = await FlutterCallkitIncoming.getDevicePushTokenVoIP();
+      if (voipToken == null || voipToken.trim().isEmpty) return;
+      if (!Get.isRegistered<ApiClient>()) return;
+      await Get.find<ApiClient>().post(
+        AppUrls.registerVoipToken,
+        data: {
+          'voip_token': voipToken.trim(),
+          'apns_env': kReleaseMode ? 'production' : 'sandbox',
+        },
+        handleError: false,
+        showErrorScreen: false,
+      );
+      debugPrint('CallKit: Synced iOS PushKit VoIP token');
+    } catch (e) {
+      debugPrint('CallKit: Failed to sync iOS VoIP token: $e');
+    }
   }
 
   static Future<void> showCallkitNotification({
@@ -571,8 +612,9 @@ class CallkitService {
       avatar: safeAvatar,
       handle: notifTitle,
       type: 0,
-      duration: 30000,
+      duration: 45000,
       extra: <String, dynamic>{
+        'type': type,
         'payload': payloadStr,
         'sessionId': sessionId,
         if (offerSdp != null && offerSdp.isNotEmpty) 'offer': offerSdp,

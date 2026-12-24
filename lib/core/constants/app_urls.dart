@@ -58,6 +58,7 @@ class AppUrls {
   // Notifications & Device Tokens
   // ==========================================
   static const String registerDeviceToken = "/astrologer/device-token";
+  static const String registerVoipToken = "/astrologer/device-token/voip";
   static const String removeDeviceToken = "/astrologer/remove-token";
   static String getNotificationCount(int userId) => "/user/notifications/count?user_id=$userId";
   static String getNotifications(int userId, {int page = 1}) => "/user/notifications?user_id=$userId&page=$page";

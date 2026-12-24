@@ -14,6 +14,11 @@ class AppConstants {
   static const bool showToaster = false; // manages UI-level notifications.
   // TEST/DIAGNOSTIC BUILD: kept true for field .txt log export — confirm before final production release.
   static const bool showAudioDebugLogsExport = true; // controls visibility of Export Audio Debug Logs in profile/settings UI.
+  // Diagnostic A/B toggle for WebRTC hardware AEC/NS/AGC on Android OEMs (set false only when testing SW processing).
+  static const bool useHardwareAudioProcessing = true;
+  // Phase 5 feature flags (safe defaults; opt-in for pilot testing)
+  static const bool enableCoreTelecom = false;
+  static const bool supportsLiveKitCalls = false;
 
   // API base URLs
   static String imageUrl = '$baseUrl';
