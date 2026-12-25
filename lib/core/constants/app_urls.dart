@@ -230,6 +230,9 @@ class AppUrls {
   static const String eventCallEnded = 'CallEnded';
   static const String eventIceCandidateSent = 'IceCandidateSent';
   static const String eventWebRtcSdpUpdated = 'WebRtcSdpUpdated';
+  static const String eventCallMediaStatusUpdated = 'CallMediaStatusUpdated';
+  static String callMediaStatus(int sessionId) => '/call/$sessionId/media-status';
+  static String privateCallChannel(int sessionId) => 'private-call.$sessionId';
 
   // ==========================================
   // System Events - Chat

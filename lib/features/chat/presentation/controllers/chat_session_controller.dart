@@ -316,7 +316,9 @@ class ChatSessionController extends GetxController with WidgetsBindingObserver {
     status.value = ChatStatus.completed;
     timer?.cancel();
     _globalTimerSub?.cancel();
-    ForegroundTaskService.stopService();
+    if (ForegroundTaskService.activeOwnerType == 'Chat') {
+      ForegroundTaskService.stopService(ownerType: 'Chat');
+    }
     if (_orchestrator.sessionId != null) {
       SharedPrefs.remove('active_session_started_at_${_orchestrator.sessionId}');
     }
@@ -347,7 +349,9 @@ class ChatSessionController extends GetxController with WidgetsBindingObserver {
       CallkitService.resetAcceptedFlags();
       CallkitService.endCall(endedSessionId.toString());
       WebSocketService.sessionStatusUpdates[endedSessionId] = 'ended';
-      ForegroundTaskService.stopService();
+      if (ForegroundTaskService.activeOwnerType == 'Chat') {
+        ForegroundTaskService.stopService(ownerType: 'Chat');
+      }
       // Navigate back to dashboard after a small delay so UI updates first
       Future.delayed(const Duration(milliseconds: 300), () {
         if (Get.isRegistered<ChatController>()) {
@@ -437,7 +441,9 @@ class ChatSessionController extends GetxController with WidgetsBindingObserver {
     _statusSub?.cancel();
     _dismissSub?.cancel();
     FloatingChatBubble.dismiss(stopForegroundService: true);
-    ForegroundTaskService.stopService();
+    if (ForegroundTaskService.activeOwnerType == 'Chat') {
+      ForegroundTaskService.stopService(ownerType: 'Chat');
+    }
     if (WebSocketService.activeSessionId == _orchestrator.sessionId) {
       WebSocketService.activeSessionId = null;
     }

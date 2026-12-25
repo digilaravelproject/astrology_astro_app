@@ -101,6 +101,10 @@ class WebSocketState {
   static final RxMap<String, dynamic> sdpUpdateData =
       <String, dynamic>{}.obs;
 
+  /// Remote mic mute status payload from CallMediaStatusUpdated event.
+  static final RxMap<String, dynamic> callMediaStatusData =
+      <String, dynamic>{}.obs;
+
   // ─── Live Session State ────────────────────────────────────────────────────
   /// Broadcast stream: live comments received.
   static final StreamController<Map<String, dynamic>> liveCommentsEvent =

@@ -59,6 +59,13 @@ class _LiveRoomScreenState extends State<LiveRoomScreen>
   LocalVideoTrack? _localVideoTrack;
   LocalAudioTrack? _localAudioTrack;
   bool _isLiveKitConnected = false;
+  bool _isReconnecting = false;
+  bool _isDisposing = false;
+  bool _intentionalDisconnect = false;
+  Timer? _reconnectGraceTimer;
+  Timer? _reconnectRetryTimer;
+  int _reconnectAttempts = 0;
+  static const Duration _reconnectGraceDuration = Duration(seconds: 45);
   int _cameraInitRetryCount = 0;
   static const int _maxCameraRetries = 3;
   bool _awaitingPermissionRetry = false;
@@ -75,7 +82,7 @@ class _LiveRoomScreenState extends State<LiveRoomScreen>
     _controller.showLiveBubbleAndNotification(widget.session);
     _viewerCount = widget.session.viewerCount;
     _isCameraOn = widget.session.isBroadcasting ? widget.session.isCameraOn : true;
-    _isMuted = widget.session.isBroadcasting ? !widget.session.isAudioOn : false;
+    _isMuted = false;
 
     if (Get.isRegistered<CallController>()) {
       _callStatusWorker = ever(Get.find<CallController>().status, (status) {
@@ -470,19 +477,41 @@ class _LiveRoomScreenState extends State<LiveRoomScreen>
   bool _isConnectingLiveKit = false;
 
   Future<void> _initCamera() async {
-    if (_isConnectingLiveKit) return;
+    if (_isConnectingLiveKit || _isDisposing) return;
     _isConnectingLiveKit = true;
+    _intentionalDisconnect = false;
     bool willRetry = false;
 
     try {
-      if (_room != null) {
+      if (_localVideoTrack != null) {
+        final prevVideo = _localVideoTrack!;
+        _localVideoTrack = null;
         try {
-          await _room!.disconnect();
-          await _room!.dispose();
+          await prevVideo.stop();
+          await prevVideo.dispose();
+        } catch (e) {
+          debugPrint("Error disposing previous video track: $e");
+        }
+      }
+      if (_localAudioTrack != null) {
+        final prevAudio = _localAudioTrack!;
+        _localAudioTrack = null;
+        try {
+          await prevAudio.stop();
+          await prevAudio.dispose();
+        } catch (e) {
+          debugPrint("Error disposing previous audio track: $e");
+        }
+      }
+      if (_room != null) {
+        final prevRoom = _room!;
+        _room = null;
+        try {
+          await prevRoom.disconnect();
+          await prevRoom.dispose();
         } catch (e) {
           debugPrint("Error disposing previous room: $e");
         }
-        _room = null;
       }
 
       final preCamGranted = await AppPermissionService.isCameraGranted();
@@ -518,6 +547,7 @@ class _LiveRoomScreenState extends State<LiveRoomScreen>
       await ForegroundTaskService.startActiveSessionNotification(
         title: 'Astrologer Live Broadcasting',
         type: 'Live',
+        sessionId: widget.session.id,
       );
 
       // 1. Get LiveKit credentials from backend
@@ -540,17 +570,47 @@ class _LiveRoomScreenState extends State<LiveRoomScreen>
       // 2. Connect to LiveKit room
       final room = Room();
 
-      final turnServer = RTCIceServer(
-        urls: [AppConstants.liveKitTurnServerUrl],
-        username: AppConstants.liveKitTurnUsername,
-        credential: AppConstants.liveKitTurnCredential,
-      );
+      List<RTCIceServer> iceServers = [];
+      try {
+        final apiClient = Get.find<ApiClient>();
+        final response = await apiClient.get(
+          AppUrls.turnCredentials,
+          handleError: false,
+          showErrorScreen: false,
+        );
+        if (response.isSuccess && response.body != null) {
+          final data = response.body['data'];
+          if (data != null && data['iceServers'] != null) {
+            iceServers = (data['iceServers'] as List).map((s) {
+              return RTCIceServer(
+                urls: List<String>.from(s['urls'] ?? []),
+                username: s['username']?.toString(),
+                credential: s['credential']?.toString(),
+              );
+            }).toList();
+            debugPrint('[LIVE] Dynamic TURN credentials loaded successfully');
+          }
+        }
+      } catch (e) {
+        debugPrint('[LIVE] Error fetching dynamic TURN credentials: $e');
+      }
+
+      if (iceServers.isEmpty) {
+        debugPrint('[LIVE] Falling back to default TURN credentials');
+        iceServers = [
+          RTCIceServer(
+            urls: [AppConstants.liveKitTurnServerUrl],
+            username: AppConstants.liveKitTurnUsername,
+            credential: AppConstants.liveKitTurnCredential,
+          ),
+        ];
+      }
 
       await room.connect(
         wsUrl,
         token,
         connectOptions: ConnectOptions(
-          rtcConfiguration: RTCConfiguration(iceServers: [turnServer]),
+          rtcConfiguration: RTCConfiguration(iceServers: iceServers),
         ),
         roomOptions: const RoomOptions(
           adaptiveStream: true,
@@ -561,6 +621,9 @@ class _LiveRoomScreenState extends State<LiveRoomScreen>
 
       final listener = room.createListener();
       listener.on<RoomReconnectingEvent>((event) {
+        if (_isDisposing) return;
+        _startReconnectGraceTimer();
+        if (mounted) setState(() => _isReconnecting = true);
         AudioDebugLogger.instance.logAsync(
           'LiveKit',
           'reconnecting',
@@ -568,11 +631,23 @@ class _LiveRoomScreenState extends State<LiveRoomScreen>
         );
       });
       listener.on<RoomReconnectedEvent>((event) {
+        _clearReconnectState();
         AudioDebugLogger.instance.logAsync(
           'LiveKit',
           'reconnected',
           extra: {'sessionId': widget.session.id},
         );
+      });
+      listener.on<RoomDisconnectedEvent>((event) {
+        if (_isDisposing || _intentionalDisconnect || !mounted || _room != room) {
+          return;
+        }
+        AudioDebugLogger.instance.logAsync(
+          'LiveKit',
+          'disconnected',
+          extra: {'sessionId': widget.session.id},
+        );
+        _scheduleIdempotentReconnect();
       });
       listener.on<LocalTrackPublishedEvent>((event) {
         _reportMediaStatus(event.publication, 'on');
@@ -591,12 +666,12 @@ class _LiveRoomScreenState extends State<LiveRoomScreen>
         }
       });
 
-      // 3. Create local video track with balanced capture parameters (540p 24fps) to prevent thermal throttling
+      // 3. Create local video track with balanced capture parameters (540p 30fps)
       final videoTrack = await LocalVideoTrack.createCameraTrack(
         const CameraCaptureOptions(
           cameraPosition: CameraPosition.front,
           params: VideoParametersPresets.h540_169,
-          maxFrameRate: 24.0,
+          maxFrameRate: 30.0,
         ),
       );
       final videoPub = await room.localParticipant?.publishVideoTrack(
@@ -615,7 +690,7 @@ class _LiveRoomScreenState extends State<LiveRoomScreen>
       if (permResult.micGranted && !callOwnsMic) {
         final audioTrack = await LocalAudioTrack.create(
           const AudioCaptureOptions(
-            autoGainControl: false,
+            autoGainControl: true,
             echoCancellation: true,
             noiseSuppression: true, // Turn on for better quality without much CPU overhead
           ),
@@ -641,6 +716,7 @@ class _LiveRoomScreenState extends State<LiveRoomScreen>
           _isLiveKitConnected = true;
           _cameraInitRetryCount = 0; // Reset on success
         });
+        _clearReconnectState();
       }
 
       // Apply initial mute/enable settings
@@ -671,7 +747,10 @@ class _LiveRoomScreenState extends State<LiveRoomScreen>
       await _disconnectLiveKit();
 
       // Auto-retry up to _maxCameraRetries times with backoff
-      if (_cameraInitRetryCount < _maxCameraRetries) {
+      if (!_isDisposing &&
+          !_intentionalDisconnect &&
+          !(_reconnectGraceTimer?.isActive ?? false) &&
+          _cameraInitRetryCount < _maxCameraRetries) {
         _cameraInitRetryCount++;
         final delay = Duration(milliseconds: 1200 * _cameraInitRetryCount);
         debugPrint('[LIVE] Retrying camera init (attempt $_cameraInitRetryCount) after ${delay.inMilliseconds}ms');
@@ -858,7 +937,7 @@ class _LiveRoomScreenState extends State<LiveRoomScreen>
       // 4. Create fresh LocalAudioTrack
       final audioTrack = await LocalAudioTrack.create(
         const AudioCaptureOptions(
-          autoGainControl: false,
+          autoGainControl: true,
           echoCancellation: true,
           noiseSuppression: true,
         ),
@@ -961,8 +1040,60 @@ class _LiveRoomScreenState extends State<LiveRoomScreen>
     }
   }
 
+  void _startReconnectGraceTimer() {
+    if (_reconnectGraceTimer != null && _reconnectGraceTimer!.isActive) return;
+    _reconnectGraceTimer = Timer(_reconnectGraceDuration, () {
+      if (_isDisposing || _intentionalDisconnect || !mounted) return;
+      _reconnectRetryTimer?.cancel();
+      _reconnectRetryTimer = null;
+      _intentionalDisconnect = true;
+      setState(() => _isReconnecting = false);
+      unawaited(_disconnectLiveKit());
+      CustomSnackBar.showError('Connection lost. Please retry broadcast.');
+    });
+  }
+
+  void _clearReconnectState() {
+    _reconnectGraceTimer?.cancel();
+    _reconnectGraceTimer = null;
+    _reconnectRetryTimer?.cancel();
+    _reconnectRetryTimer = null;
+    _reconnectAttempts = 0;
+    if (mounted) setState(() => _isReconnecting = false);
+  }
+
+  void _scheduleIdempotentReconnect() {
+    if (_isDisposing || _intentionalDisconnect || !mounted) return;
+    _startReconnectGraceTimer();
+    setState(() {
+      _isReconnecting = true;
+      _isLiveKitConnected = false;
+    });
+    _reconnectRetryTimer?.cancel();
+    final delaySec = (_reconnectAttempts < 4 ? (1 << _reconnectAttempts) : 8).clamp(1, 8);
+    _reconnectAttempts++;
+    _reconnectRetryTimer = Timer(Duration(seconds: delaySec), () async {
+      if (_isDisposing || _intentionalDisconnect || !mounted) return;
+      if (!_isConnectingLiveKit && !_isLiveKitConnected) {
+        await _initCamera();
+        if (_isLiveKitConnected) {
+          _clearReconnectState();
+        } else if (!_isDisposing &&
+            !_intentionalDisconnect &&
+            mounted &&
+            (_reconnectGraceTimer?.isActive ?? false)) {
+          _scheduleIdempotentReconnect();
+        }
+      }
+    });
+  }
+
   @override
   void dispose() {
+    _isDisposing = true;
+    _intentionalDisconnect = true;
+    _reconnectGraceTimer?.cancel();
+    _reconnectRetryTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     _callStatusWorker?.dispose();
     _simulatedCommentTimer?.cancel();
@@ -986,7 +1117,10 @@ class _LiveRoomScreenState extends State<LiveRoomScreen>
     try {
       WakelockPlus.disable();
       if (!_hasActiveCall()) {
-        ForegroundTaskService.stopService();
+        ForegroundTaskService.stopService(
+          ownerType: 'Live',
+          expectedSessionId: widget.session.id,
+        );
       }
     } catch (_) {}
     super.dispose();
@@ -1244,6 +1378,9 @@ class _LiveRoomScreenState extends State<LiveRoomScreen>
                               ),
                               TextButton(
                                 onPressed: () async {
+                                  _intentionalDisconnect = true;
+                                  _reconnectGraceTimer?.cancel();
+                                  _reconnectRetryTimer?.cancel();
                                   Get.back();
                                   _controller.isRoomOpen = false;
                                   _controller.currentActiveSession.value = null;
@@ -1473,6 +1610,54 @@ class _LiveRoomScreenState extends State<LiveRoomScreen>
               ),
             ),
           ),
+
+          if (_isReconnecting)
+            Positioned(
+              top: MediaQuery.of(context).padding.top + 64,
+              left: 0,
+              right: 0,
+              child: IgnorePointer(
+                child: Center(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 7,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.72),
+                      borderRadius: BorderRadius.circular(24),
+                      border: Border.all(
+                        color: Colors.amber.withValues(alpha: 0.8),
+                      ),
+                    ),
+                    child: const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            valueColor: AlwaysStoppedAnimation<Color>(
+                              Colors.amber,
+                            ),
+                          ),
+                        ),
+                        SizedBox(width: 8),
+                        Text(
+                          'Reconnecting...',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
 
           ..._giftAnimations,
         ],

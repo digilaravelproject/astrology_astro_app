@@ -203,19 +203,24 @@ class _CallScreenState extends State<CallScreen> {
                                 ),
                               ),
                               Obx(() {
+                                final bool reconnecting = controller.isReconnecting.value;
                                 final bool micBlocked = controller.isMicSilencedBySystem.value;
                                 final bool focusPaused = controller.webrtcService.isAudioFocusLost.value;
                                 final int ping = controller.currentPingMs.value;
                                 final bool slowNet = ping >= 350;
 
-                                if (!micBlocked && !focusPaused && !slowNet) {
+                                if (!reconnecting && !micBlocked && !focusPaused && !slowNet) {
                                   return const SizedBox.shrink();
                                 }
 
                                 final IconData bannerIcon;
                                 final String bannerText;
                                 final MaterialColor bannerColor;
-                                if (micBlocked) {
+                                if (reconnecting) {
+                                  bannerIcon = Icons.wifi_off_rounded;
+                                  bannerText = 'Reconnecting...';
+                                  bannerColor = Colors.amber;
+                                } else if (micBlocked) {
                                   bannerIcon = Icons.mic_off_rounded;
                                   bannerText = 'Mic blocked by another app — please close it';
                                   bannerColor = Colors.amber;
@@ -247,11 +252,23 @@ class _CallScreenState extends State<CallScreen> {
                                   child: Row(
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
-                                      Icon(
-                                        bannerIcon,
-                                        color: bannerColor.shade100,
-                                        size: 16,
-                                      ),
+                                      if (reconnecting)
+                                        SizedBox(
+                                          width: 14,
+                                          height: 14,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                            valueColor: AlwaysStoppedAnimation<Color>(
+                                              bannerColor.shade100,
+                                            ),
+                                          ),
+                                        )
+                                      else
+                                        Icon(
+                                          bannerIcon,
+                                          color: bannerColor.shade100,
+                                          size: 16,
+                                        ),
                                       const SizedBox(width: 8),
                                       Flexible(
                                         child: Text(
@@ -344,6 +361,45 @@ class _CallScreenState extends State<CallScreen> {
                         letterSpacing: 0.5,
                       ),
                     ),
+                    if (status == CallStatus.ongoing &&
+                        controller.isRemoteMuted.value) ...[
+                      const SizedBox(height: 12),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 7,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.red.shade700.withValues(alpha: 0.35),
+                          borderRadius: BorderRadius.circular(24),
+                          border: Border.all(
+                            color: Colors.redAccent.withValues(alpha: 0.7),
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(
+                              Icons.mic_off_rounded,
+                              color: Colors.white,
+                              size: 16,
+                            ),
+                            const SizedBox(width: 6),
+                            Flexible(
+                              child: Text(
+                                '${controller.consumerName ?? 'User'} muted microphone',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                     if (status != CallStatus.ongoing) ...[
                       const SizedBox(height: 8),
                       Text(

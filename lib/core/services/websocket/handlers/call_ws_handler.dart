@@ -138,4 +138,19 @@ class CallWsHandler {
       Logger.e('CallWsHandler: error handling WebRtcSdpUpdated -> $e');
     }
   }
+
+  static void handleCallMediaStatusUpdated(dynamic rawData) {
+    try {
+      Map<String, dynamic> eventData = {};
+      if (rawData is String) {
+        eventData = Map<String, dynamic>.from(jsonDecode(rawData));
+      } else if (rawData is Map) {
+        eventData = Map<String, dynamic>.from(rawData);
+      }
+      eventData['_received_at_ms'] = DateTime.now().millisecondsSinceEpoch;
+      WebSocketState.callMediaStatusData.value = eventData;
+    } catch (e) {
+      Logger.e('CallWsHandler: error handling CallMediaStatusUpdated -> $e');
+    }
+  }
 }

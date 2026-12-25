@@ -273,9 +273,11 @@ class FCMNotificationService {
         } else if (type == 'PACKAGE_EXHAUSTED' || type == 'package') {
           if (parsedSessionId > 0) {
             FloatingChatBubble.dismiss(stopForegroundService: false);
-            try {
-              ForegroundTaskService.stopService(ownerType: 'Chat');
-            } catch (_) {}
+            if (ForegroundTaskService.activeOwnerType == 'Chat') {
+              try {
+                ForegroundTaskService.stopService(ownerType: 'Chat');
+              } catch (_) {}
+            }
             final activeCallSid = Get.isRegistered<CallController>()
                 ? Get.find<CallController>().sessionId
                 : null;

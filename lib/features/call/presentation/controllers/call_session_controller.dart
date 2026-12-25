@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:get/get.dart';
 import 'package:astro_astrologer/core/constants/app_urls.dart';
 import 'package:astro_astrologer/core/services/network/api_client.dart';
@@ -10,6 +12,7 @@ import 'package:astro_astrologer/core/services/callkit_service.dart';
 import 'package:astro_astrologer/core/services/sound_vibration_service.dart';
 import 'package:astro_astrologer/core/utils/logger.dart';
 import 'package:astro_astrologer/core/utils/call_time_utils.dart';
+import 'package:astro_astrologer/core/utils/custom_snackbar.dart';
 import 'package:astro_astrologer/core/enums/session_status_enums.dart';
 import 'package:astro_astrologer/core/services/storage/token_manger.dart';
 import 'package:astro_astrologer/features/call/presentation/widgets/floating_call_bubble.dart';
@@ -27,7 +30,12 @@ import 'package:astro_astrologer/core/services/webrtc/telecom_call_bridge.dart';
 class CallSessionController extends GetxController with WidgetsBindingObserver {
   final Rx<CallStatus> status = CallStatus.idle.obs;
   final RxInt durationSeconds = 0.obs;
+  final RxBool isRemoteMuted = false.obs;
+  final RxBool isReconnecting = false.obs;
   DateTime? callStartedAt;
+  static const Duration _reconnectGraceDuration = Duration(seconds: 45);
+  Timer? _reconnectGraceTimer;
+  int? _subscribedCallChannelSessionId;
 
   bool isMuted = false;
   bool isSpeakerOn = false;
@@ -56,7 +64,9 @@ class CallSessionController extends GetxController with WidgetsBindingObserver {
   StreamSubscription? _dismissedSubscription;
   StreamSubscription? _iceSubscription;
   StreamSubscription? _sdpSubscription;
+  StreamSubscription? _mediaStatusSubscription;
   StreamSubscription? _endedSubscription;
+  StreamSubscription<List<ConnectivityResult>>? _connectivitySubscription;
   late final void Function(dynamic) _fgsTaskDataCallback;
 
   CallController get _orchestrator => Get.find<CallController>();
@@ -66,6 +76,7 @@ class CallSessionController extends GetxController with WidgetsBindingObserver {
     super.onInit();
     WidgetsBinding.instance.addObserver(this);
     setupWebSocketListeners();
+    _setupReconnectListeners();
     _fgsTaskDataCallback = (data) {
       if (data is Map && data['action'] == 'tap') {
         if (sessionId != null &&
@@ -207,6 +218,24 @@ class CallSessionController extends GetxController with WidgetsBindingObserver {
             }
           }
         }
+      }
+    });
+
+    _mediaStatusSubscription = WebSocketState.callMediaStatusData.listen((data) {
+      if (data.isEmpty) return;
+      final incomingId = int.tryParse(data['session_id']?.toString() ?? '');
+      if (incomingId == null || sessionId == null || incomingId != sessionId) {
+        return;
+      }
+      final role = data['role']?.toString().toLowerCase();
+      // Astrologer is 'provider'; ignore self-echoes even if X-Socket-ID was absent.
+      if (role == 'provider') return;
+      final rawMuted = data['is_muted'];
+      if (rawMuted is bool) {
+        isRemoteMuted.value = rawMuted;
+      } else if (rawMuted != null) {
+        isRemoteMuted.value = rawMuted.toString().toLowerCase() == 'true' ||
+            rawMuted.toString() == '1';
       }
     });
 
@@ -498,6 +527,7 @@ class CallSessionController extends GetxController with WidgetsBindingObserver {
 
     final sid = sessionId;
     if (sid == null) return;
+    subscribeToCallChannel(sid);
 
     int? effectiveStartedAtMillis = startedAtMillis;
     if (effectiveStartedAtMillis != null) {
@@ -639,6 +669,11 @@ class CallSessionController extends GetxController with WidgetsBindingObserver {
     // Clear session identifiers immediately so no late WebSocket/UI events re-bind
     _orchestrator.isMuted.value = false;
     _orchestrator.isSpeakerOn.value = false;
+    isRemoteMuted.value = false;
+    isReconnecting.value = false;
+    _reconnectGraceTimer?.cancel();
+    _reconnectGraceTimer = null;
+    unsubscribeFromCallChannel(sid);
     sessionId = null;
     isAcceptedLocally = false;
     consumerId = null;
@@ -790,6 +825,124 @@ class CallSessionController extends GetxController with WidgetsBindingObserver {
     if (shouldPop) Get.back();
   }
 
+  void _setupReconnectListeners() {
+    _orchestrator.webrtcService.onConnectionStateChanged = (state) {
+      if (status.value != CallStatus.ongoing) return;
+      if (state == RTCIceConnectionState.RTCIceConnectionStateDisconnected ||
+          state == RTCIceConnectionState.RTCIceConnectionStateFailed) {
+        _markReconnecting();
+      } else if (state ==
+              RTCIceConnectionState.RTCIceConnectionStateConnected ||
+          state == RTCIceConnectionState.RTCIceConnectionStateCompleted) {
+        _clearReconnecting();
+      }
+    };
+
+    _connectivitySubscription?.cancel();
+    _connectivitySubscription = Connectivity().onConnectivityChanged.listen((
+      results,
+    ) {
+      if (status.value != CallStatus.ongoing) return;
+      final isOffline =
+          results.isEmpty ||
+          results.every((r) => r == ConnectivityResult.none);
+      if (isOffline) {
+        _markReconnecting();
+      } else if (isReconnecting.value) {
+        final sid = sessionId;
+        if (sid != null && sid > 0) {
+          subscribeToCallChannel(sid);
+        }
+        if (_orchestrator.activeTransportKind != CallTransportKind.livekit) {
+          unawaited(_orchestrator.webrtcService.restartIce());
+        }
+        unawaited(_orchestrator.activeTransport.reconcileAudioAfterResume());
+      }
+    });
+  }
+
+  void _markReconnecting() {
+    if (status.value != CallStatus.ongoing || _orchestrator.isEndingCall) {
+      return;
+    }
+    if (!isReconnecting.value) {
+      isReconnecting.value = true;
+      AudioDebugLogger.instance.logAsync(
+        'CallSession',
+        'reconnecting_start',
+        extra: {'sessionId': sessionId},
+      );
+    }
+    if (_reconnectGraceTimer == null || !_reconnectGraceTimer!.isActive) {
+      final activeSid = sessionId;
+      _reconnectGraceTimer = Timer(_reconnectGraceDuration, () {
+        if (!isReconnecting.value ||
+            status.value != CallStatus.ongoing ||
+            sessionId != activeSid ||
+            _orchestrator.isEndingCall) {
+          return;
+        }
+        AudioDebugLogger.instance.logAsync(
+          'CallSession',
+          'reconnect_grace_expired',
+          extra: {'sessionId': activeSid},
+        );
+        CustomSnackBar.showError('Connection lost. Call ended.');
+        unawaited(_orchestrator.endCall());
+      });
+    }
+  }
+
+  void _clearReconnecting() {
+    _reconnectGraceTimer?.cancel();
+    _reconnectGraceTimer = null;
+    if (isReconnecting.value) {
+      isReconnecting.value = false;
+      AudioDebugLogger.instance.logAsync(
+        'CallSession',
+        'reconnected',
+        extra: {'sessionId': sessionId},
+      );
+    }
+  }
+
+  void subscribeToCallChannel(int sid) {
+    if (sid <= 0 || _subscribedCallChannelSessionId == sid) return;
+    final prev = _subscribedCallChannelSessionId;
+    if (prev != null && prev > 0 && prev != sid) {
+      unsubscribeFromCallChannel(prev);
+    }
+    _subscribedCallChannelSessionId = sid;
+    try {
+      if (Get.isRegistered<WebSocketService>()) {
+        unawaited(
+          Get.find<WebSocketService>().subscribeToChannel(
+            AppUrls.privateCallChannel(sid),
+          ),
+        );
+      }
+    } catch (e) {
+      Logger.w('CallSessionController: failed to subscribe call channel -> $e');
+    }
+  }
+
+  void unsubscribeFromCallChannel([int? sid]) {
+    final target = sid ?? _subscribedCallChannelSessionId;
+    if (target == null || target <= 0) return;
+    if (_subscribedCallChannelSessionId == target) {
+      _subscribedCallChannelSessionId = null;
+    }
+    try {
+      if (Get.isRegistered<WebSocketService>()) {
+        unawaited(
+          Get.find<WebSocketService>().unsubscribeFromChannel(
+            AppUrls.privateCallChannel(target),
+          ),
+        );
+      }
+    } catch (_) {}
+  }
+
   @override
   void onClose() {
     WidgetsBinding.instance.removeObserver(this);
@@ -798,7 +951,11 @@ class CallSessionController extends GetxController with WidgetsBindingObserver {
     _dismissedSubscription?.cancel();
     _iceSubscription?.cancel();
     _sdpSubscription?.cancel();
+    _mediaStatusSubscription?.cancel();
+    _connectivitySubscription?.cancel();
+    _reconnectGraceTimer?.cancel();
     _endedSubscription?.cancel();
+    unsubscribeFromCallChannel();
     cleanUp();
     super.onClose();
   }

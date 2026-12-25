@@ -1,3 +1,5 @@
+import 'package:astro_astrologer/core/utils/call_time_utils.dart';
+
 class LiveSessionModel {
   final int id;
   final String title;
@@ -42,21 +44,16 @@ class LiveSessionModel {
       id: json['id'],
       title: json['title'] ?? '',
       description: json['description'],
-      scheduledAt: DateTime.parse(json['scheduled_at']),
+      scheduledAt:
+          CallTimeUtils.parseServerTimestamp(json['scheduled_at']) ??
+          DateTime.now(),
       sessionType: json['session_type'] ?? 'public',
       durationMinutes: json['duration_minutes'] ?? 0,
       maxParticipants: json['max_participants'] ?? 0,
       status: json['status'],
-      createdAt:
-          json['created_at'] != null
-              ? DateTime.parse(json['created_at'])
-              : null,
-      startedAt:
-          json['started_at'] != null
-              ? DateTime.parse(json['started_at'])
-              : null,
-      endedAt:
-          json['ended_at'] != null ? DateTime.parse(json['ended_at']) : null,
+      createdAt: CallTimeUtils.parseServerTimestamp(json['created_at']),
+      startedAt: CallTimeUtils.parseServerTimestamp(json['started_at']),
+      endedAt: CallTimeUtils.parseServerTimestamp(json['ended_at']),
       streamKey: json['stream_key'],
       viewerCount: json['viewer_count'] ?? 0,
       currentParticipants: json['current_participants'] ?? 0,

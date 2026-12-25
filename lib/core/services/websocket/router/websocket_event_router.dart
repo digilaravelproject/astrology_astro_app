@@ -48,6 +48,10 @@ class WebSocketEventRouter {
     } else if (event == AppUrls.eventWebRtcSdpUpdated ||
         event == 'App\\Events\\${AppUrls.eventWebRtcSdpUpdated}') {
       CallWsHandler.handleWebRtcSdpUpdated(data);
+    } else if (event == AppUrls.eventCallMediaStatusUpdated ||
+        event == 'App\\Events\\${AppUrls.eventCallMediaStatusUpdated}' ||
+        event == '.${AppUrls.eventCallMediaStatusUpdated}') {
+      CallWsHandler.handleCallMediaStatusUpdated(data);
     } else if (event == AppUrls.eventViewerCountUpdated ||
         event == 'App\\Events\\${AppUrls.eventViewerCountUpdated}' ||
         event == '.${AppUrls.eventViewerCountUpdated}') {
