@@ -165,140 +165,210 @@ class _PermissionScreenState extends State<PermissionScreen>
 
   @override
   Widget build(BuildContext context) {
+    final Size size = MediaQuery.of(context).size;
+    final double scale = (size.width / 375.0).clamp(0.85, 1.12);
+    final bool isCompact = size.height < 720;
+
+    final double horizontalPadding = (size.width * 0.05).clamp(16.0, 24.0);
+    final double verticalPadding = isCompact ? 12.0 : 16.0;
+    final double heroIconSize = (isCompact ? 48.0 : 58.0).clamp(44.0, 64.0);
+    final double titleFontSize = (21.0 * scale).clamp(18.0, 23.0);
+    final double subtitleFontSize = (13.0 * scale).clamp(11.5, 14.0);
+    final double itemTitleFontSize = (14.5 * scale).clamp(13.0, 16.0);
+    final double itemDescFontSize = (12.0 * scale).clamp(11.0, 13.0);
+    final double buttonFontSize = (15.0 * scale).clamp(13.5, 16.0);
+    final double actionFontSize = (12.5 * scale).clamp(11.5, 13.5);
+    final double itemSpacing = isCompact ? 12.0 : 14.0;
+
     return Scaffold(
       backgroundColor: Colors.white,
       body: SafeArea(
         child: Padding(
-          padding: const EdgeInsets.all(24.0),
+          padding: EdgeInsets.symmetric(
+            horizontal: horizontalPadding,
+            vertical: verticalPadding,
+          ),
           child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              const SizedBox(height: 40),
-              Center(
-                child: Icon(
-                  Icons.security_rounded,
-                  size: 80,
-                  color: AppColors.primaryColor,
-                ),
-              ),
-              const SizedBox(height: 30),
-              AppText('Required Permissions'.tr,
-                fontSize: 24,
-                fontWeight: FontWeight.bold,
-              ),
-              const SizedBox(height: 10),
-              AppText('To provide you with the best experience, we need access to the following permissions.'.tr,
-                color: Colors.grey.shade600,
-                fontSize: 14,
-              ),
-              const SizedBox(height: 40),
-              _buildPermissionItem(
-                icon: Icons.camera_alt_outlined,
-                title: 'Camera'.tr,
-                description: 'Required for video consultations.',
-                isGranted: isCameraGranted,
-              ),
-              const SizedBox(height: 20),
-              _buildPermissionItem(
-                icon: Icons.mic_none_outlined,
-                title: 'Microphone'.tr,
-                description: 'Required for voice and video consultations.',
-                isGranted: isMicrophoneGranted,
-              ),
-              const SizedBox(height: 20),
-              _buildPermissionItem(
-                icon: Icons.notifications_none_outlined,
-                title: 'Notifications'.tr,
-                description: 'To notify you about chat and call requests.',
-                isGranted: isNotificationGranted,
-              ),
-              if (!GetPlatform.isIOS) ...[
-                const SizedBox(height: 20),
-                Container(
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                    color: Colors.grey.shade50,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: Colors.grey.shade200),
-                  ),
+              Expanded(
+                child: SingleChildScrollView(
+                  physics: const ClampingScrollPhysics(),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      _buildPermissionItem(
-                        icon: Icons.filter_none,
-                        title: '${'Display over other apps'.tr} (${'Optional'.tr})',
-                        description: 'Recommended to show incoming calls when app is closed.',
-                        isGranted: isSystemAlertWindowGranted,
+                      SizedBox(height: isCompact ? 12 : 20),
+                      Center(
+                        child: Icon(
+                          Icons.security_rounded,
+                          size: heroIconSize,
+                          color: AppColors.primaryColor,
+                        ),
                       ),
-                      if (!isSystemAlertWindowGranted) ...[
-                        const SizedBox(height: 12),
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.end,
-                          children: [
-                            TextButton(
-                              onPressed: _requestOverlayPermission,
-                              child: AppText(
-                                'Enable Overlay'.tr,
-                                color: AppColors.primaryColor,
-                                fontWeight: FontWeight.w700,
-                                fontSize: 13,
+                      SizedBox(height: isCompact ? 14 : 18),
+                      AppText(
+                        'Required Permissions'.tr,
+                        fontSize: titleFontSize,
+                        fontWeight: FontWeight.bold,
+                      ),
+                      const SizedBox(height: 6),
+                      AppText(
+                        'To provide you with the best experience, we need access to the following permissions.'.tr,
+                        color: Colors.grey.shade600,
+                        fontSize: subtitleFontSize,
+                      ),
+                      SizedBox(height: isCompact ? 18 : 24),
+                      _buildPermissionItem(
+                        icon: Icons.camera_alt_outlined,
+                        title: 'Camera'.tr,
+                        description: 'Required for video consultations.',
+                        isGranted: isCameraGranted,
+                        titleFontSize: itemTitleFontSize,
+                        descFontSize: itemDescFontSize,
+                        isCompact: isCompact,
+                      ),
+                      SizedBox(height: itemSpacing),
+                      _buildPermissionItem(
+                        icon: Icons.mic_none_outlined,
+                        title: 'Microphone'.tr,
+                        description: 'Required for voice and video consultations.',
+                        isGranted: isMicrophoneGranted,
+                        titleFontSize: itemTitleFontSize,
+                        descFontSize: itemDescFontSize,
+                        isCompact: isCompact,
+                      ),
+                      SizedBox(height: itemSpacing),
+                      _buildPermissionItem(
+                        icon: Icons.notifications_none_outlined,
+                        title: 'Notifications'.tr,
+                        description: 'To notify you about chat and call requests.',
+                        isGranted: isNotificationGranted,
+                        titleFontSize: itemTitleFontSize,
+                        descFontSize: itemDescFontSize,
+                        isCompact: isCompact,
+                      ),
+                      if (!GetPlatform.isIOS) ...[
+                        SizedBox(height: itemSpacing),
+                        Container(
+                          padding: EdgeInsets.all(isCompact ? 10 : 12),
+                          decoration: BoxDecoration(
+                            color: Colors.grey.shade50,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: Colors.grey.shade200),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              _buildPermissionItem(
+                                icon: Icons.filter_none,
+                                title: '${'Display over other apps'.tr} (${'Optional'.tr})',
+                                description: 'Recommended to show incoming calls when app is closed.',
+                                isGranted: isSystemAlertWindowGranted,
+                                titleFontSize: itemTitleFontSize,
+                                descFontSize: itemDescFontSize,
+                                isCompact: isCompact,
                               ),
-                            ),
-                            if (_requiredPermissionsGranted) ...[
-                              const SizedBox(width: 8),
-                              TextButton(
-                                onPressed: _navigateToNext,
-                                child: AppText(
-                                  'Skip'.tr,
-                                  color: Colors.grey.shade700,
-                                  fontWeight: FontWeight.w600,
-                                  fontSize: 13,
+                              if (!isSystemAlertWindowGranted) ...[
+                                const SizedBox(height: 6),
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.end,
+                                  children: [
+                                    TextButton(
+                                      style: TextButton.styleFrom(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 10,
+                                          vertical: 6,
+                                        ),
+                                        minimumSize: Size.zero,
+                                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                      ),
+                                      onPressed: _requestOverlayPermission,
+                                      child: AppText(
+                                        'Enable Overlay'.tr,
+                                        color: AppColors.primaryColor,
+                                        fontWeight: FontWeight.w700,
+                                        fontSize: actionFontSize,
+                                      ),
+                                    ),
+                                    if (_requiredPermissionsGranted) ...[
+                                      const SizedBox(width: 8),
+                                      TextButton(
+                                        style: TextButton.styleFrom(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 10,
+                                            vertical: 6,
+                                          ),
+                                          minimumSize: Size.zero,
+                                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                        ),
+                                        onPressed: _navigateToNext,
+                                        child: AppText(
+                                          'Skip'.tr,
+                                          color: Colors.grey.shade700,
+                                          fontWeight: FontWeight.w600,
+                                          fontSize: actionFontSize,
+                                        ),
+                                      ),
+                                    ],
+                                  ],
                                 ),
-                              ),
+                              ],
                             ],
-                          ],
+                          ),
                         ),
                       ],
+                      const SizedBox(height: 12),
                     ],
                   ),
                 ),
-              ],
-              const Spacer(),
+              ),
               if (!_requiredPermissionsGranted)
-                SizedBox(
-                  width: double.infinity,
-                  child: OutlinedButton(
-                    onPressed: _requestPermissions,
-                    style: OutlinedButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(vertical: 16),
-                      side: BorderSide(color: AppColors.primaryColor, width: 2),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
+                Padding(
+                  padding: const EdgeInsets.only(top: 10),
+                  child: SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton(
+                      onPressed: _requestPermissions,
+                      style: OutlinedButton.styleFrom(
+                        padding: EdgeInsets.symmetric(
+                          vertical: isCompact ? 12 : 14,
+                        ),
+                        side: BorderSide(color: AppColors.primaryColor, width: 2),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
                       ),
-                    ),
-                    child: AppText('Allow Permissions'.tr,
-                      color: AppColors.primaryColor,
-                      fontWeight: FontWeight.bold,
-                      fontSize: 16,
+                      child: AppText(
+                        'Allow Permissions'.tr,
+                        color: AppColors.primaryColor,
+                        fontWeight: FontWeight.bold,
+                        fontSize: buttonFontSize,
+                      ),
                     ),
                   ),
                 )
               else if (!GetPlatform.isIOS && !isSystemAlertWindowGranted)
-                SizedBox(
-                  width: double.infinity,
-                  child: ElevatedButton(
-                    onPressed: _navigateToNext,
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: AppColors.primaryColor,
-                      padding: const EdgeInsets.symmetric(vertical: 16),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
+                Padding(
+                  padding: const EdgeInsets.only(top: 10),
+                  child: SizedBox(
+                    width: double.infinity,
+                    child: ElevatedButton(
+                      onPressed: _navigateToNext,
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppColors.primaryColor,
+                        padding: EdgeInsets.symmetric(
+                          vertical: isCompact ? 12 : 14,
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
                       ),
-                    ),
-                    child: AppText('Skip & Continue'.tr,
-                      color: Colors.white,
-                      fontWeight: FontWeight.bold,
-                      fontSize: 16,
+                      child: AppText(
+                        'Skip & Continue'.tr,
+                        color: Colors.white,
+                        fontWeight: FontWeight.bold,
+                        fontSize: buttonFontSize,
+                      ),
                     ),
                   ),
                 ),
@@ -314,12 +384,18 @@ class _PermissionScreenState extends State<PermissionScreen>
     required String title,
     required String description,
     required bool isGranted,
+    required double titleFontSize,
+    required double descFontSize,
+    required bool isCompact,
   }) {
+    final double iconContainerPadding = isCompact ? 8 : 10;
+    final double iconSize = isCompact ? 20 : 22;
+
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Container(
-          padding: const EdgeInsets.all(12),
+          padding: EdgeInsets.all(iconContainerPadding),
           decoration: BoxDecoration(
             color:
                 isGranted
@@ -330,25 +406,25 @@ class _PermissionScreenState extends State<PermissionScreen>
           child: Icon(
             icon,
             color: isGranted ? Colors.green : AppColors.primaryColor,
-            size: 24,
+            size: iconSize,
           ),
         ),
-        const SizedBox(width: 16),
+        SizedBox(width: isCompact ? 10 : 12),
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              AppText(title, fontWeight: FontWeight.bold, fontSize: 16),
-              const SizedBox(height: 4),
-              AppText(description, color: Colors.grey.shade600, fontSize: 13),
+              AppText(title, fontWeight: FontWeight.bold, fontSize: titleFontSize),
+              const SizedBox(height: 2),
+              AppText(description, color: Colors.grey.shade600, fontSize: descFontSize),
             ],
           ),
         ),
-        const SizedBox(width: 8),
+        const SizedBox(width: 6),
         if (isGranted)
-          const Icon(Icons.check_circle, color: Colors.green)
+          Icon(Icons.check_circle, color: Colors.green, size: isCompact ? 20 : 22)
         else
-          Icon(Icons.cancel, color: Colors.grey.shade400),
+          Icon(Icons.cancel, color: Colors.grey.shade400, size: isCompact ? 20 : 22),
       ],
     );
   }
