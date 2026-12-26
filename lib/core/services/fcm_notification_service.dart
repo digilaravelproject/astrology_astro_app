@@ -31,12 +31,14 @@ class FCMNotificationService {
   static Future<void> initialize() async {
     // 1. Notification Permission is now requested in PermissionScreen
 
-    // 2. Get & Register Device Token
+    // 2. Get & Register Device Token (non-blocking with timeout so app never hangs on splash)
     try {
-      String? token = await _firebaseMessaging.getToken();
+      String? token = await _firebaseMessaging
+          .getToken()
+          .timeout(const Duration(seconds: 5), onTimeout: () => null);
       if (token != null) {
         debugPrint('FCM Token: $token');
-        await registerDeviceToken(token);
+        unawaited(registerDeviceToken(token));
       }
     } catch (e) {
       debugPrint('Error getting FCM token: $e');

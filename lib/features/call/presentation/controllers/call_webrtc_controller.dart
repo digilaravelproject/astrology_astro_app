@@ -28,6 +28,8 @@ class CallWebRTCController extends GetxController {
 
   bool isEndingCall = false;
   bool isAccepting = false;
+  int? _acceptingSessionId;
+  DateTime? _acceptStartedAt;
   bool _isCheckingCurrentSession = false;
 
   Future<bool> acceptCall(String offerSdp) async {
@@ -37,8 +39,32 @@ class CallWebRTCController extends GetxController {
       return false;
     }
     if (isAccepting) {
-      AudioDebugLogger.instance.logAsync('CallWebRTC', 'accept_skip_already_accepting', extra: {'sessionId': currentSid});
-      return false;
+      final bool isSameSession = _acceptingSessionId == currentSid;
+      final bool isStaleLock = _acceptStartedAt != null &&
+          DateTime.now().difference(_acceptStartedAt!) >
+              const Duration(seconds: 12);
+      if (isSameSession && !isStaleLock) {
+        AudioDebugLogger.instance.logAsync(
+          'CallWebRTC',
+          'accept_skip_already_accepting',
+          extra: {'sessionId': currentSid},
+        );
+        return false;
+      }
+      if (!isSameSession || isStaleLock) {
+        AudioDebugLogger.instance.logAsync(
+          'CallWebRTC',
+          'accept_stale_lock_released',
+          extra: {
+            'sessionId': currentSid,
+            'prevSid': _acceptingSessionId,
+            'stale': isStaleLock,
+          },
+        );
+        isAccepting = false;
+        _acceptingSessionId = null;
+        _acceptStartedAt = null;
+      }
     }
     if (_orchestrator.status.value == CallStatus.ongoing &&
         _orchestrator.webrtcService.peerConnection != null &&
@@ -49,6 +75,8 @@ class CallWebRTCController extends GetxController {
     }
     _orchestrator.webrtcService.activeSessionId = currentSid;
     isAccepting = true;
+    _acceptingSessionId = currentSid;
+    _acceptStartedAt = DateTime.now();
     String stage = 'permission';
     try {
       final hasMicPermission =
@@ -87,7 +115,11 @@ class CallWebRTCController extends GetxController {
         Logger.e('acceptCall failed: No offer SDP found locally or via current-session API.');
         AudioDebugLogger.instance.logAsync('CallWebRTC', 'accept_skip_sdp_missing', extra: {'sessionId': currentSid});
         _orchestrator.session.cleanUp();
-        isAccepting = false;
+        if (_acceptingSessionId == currentSid) {
+          isAccepting = false;
+          _acceptingSessionId = null;
+          _acceptStartedAt = null;
+        }
         CustomSnackBar.showError('Call could not connect. No money deducted.');
         return false;
       }
@@ -118,12 +150,14 @@ class CallWebRTCController extends GetxController {
       }
 
       stage = 'api_accept_call';
-      final response = await _apiClient.post(
-        AppUrls.acceptCall(_orchestrator.sessionId!),
-        data: {'answer': answerDescription.sdp},
-        handleError: true,
-        showErrorScreen: false,
-      );
+      final response = await _apiClient
+          .post(
+            AppUrls.acceptCall(_orchestrator.sessionId!),
+            data: {'answer': answerDescription.sdp},
+            handleError: true,
+            showErrorScreen: false,
+          )
+          .timeout(const Duration(seconds: 15));
 
       // Ignore stale acceptCall responses if this session was already ended or replaced.
       if (_orchestrator.sessionId != currentSid ||
@@ -212,7 +246,11 @@ class CallWebRTCController extends GetxController {
       }
       return false;
     } finally {
-      isAccepting = false;
+      if (_acceptingSessionId == currentSid) {
+        isAccepting = false;
+        _acceptingSessionId = null;
+        _acceptStartedAt = null;
+      }
     }
   }
 

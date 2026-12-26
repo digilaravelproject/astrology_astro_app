@@ -76,7 +76,6 @@ class CallSessionController extends GetxController with WidgetsBindingObserver {
     super.onInit();
     WidgetsBinding.instance.addObserver(this);
     setupWebSocketListeners();
-    _setupReconnectListeners();
     _fgsTaskDataCallback = (data) {
       if (data is Map && data['action'] == 'tap') {
         if (sessionId != null &&
@@ -825,8 +824,8 @@ class CallSessionController extends GetxController with WidgetsBindingObserver {
     if (shouldPop) Get.back();
   }
 
-  void _setupReconnectListeners() {
-    _orchestrator.webrtcService.onConnectionStateChanged = (state) {
+  void attachReconnectListeners(CallController orchestrator) {
+    orchestrator.webrtcService.onConnectionStateChanged = (state) {
       if (status.value != CallStatus.ongoing) return;
       if (state == RTCIceConnectionState.RTCIceConnectionStateDisconnected ||
           state == RTCIceConnectionState.RTCIceConnectionStateFailed) {
@@ -853,10 +852,10 @@ class CallSessionController extends GetxController with WidgetsBindingObserver {
         if (sid != null && sid > 0) {
           subscribeToCallChannel(sid);
         }
-        if (_orchestrator.activeTransportKind != CallTransportKind.livekit) {
-          unawaited(_orchestrator.webrtcService.restartIce());
+        if (orchestrator.activeTransportKind != CallTransportKind.livekit) {
+          unawaited(orchestrator.webrtcService.restartIce());
         }
-        unawaited(_orchestrator.activeTransport.reconcileAudioAfterResume());
+        unawaited(orchestrator.activeTransport.reconcileAudioAfterResume());
       }
     });
   }

@@ -68,6 +68,12 @@ class CallController extends GetxController {
 
   CallController({required this.session, required this.webrtc});
 
+  @override
+  void onInit() {
+    super.onInit();
+    session.attachReconnectListeners(this);
+  }
+
   // Delegate State
   Rx<CallStatus> get status => session.status;
   RxInt get durationSeconds => session.durationSeconds;
