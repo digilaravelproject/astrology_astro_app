@@ -42,6 +42,17 @@ class NativeAudioRouter {
     }
   }
 
+  /// Marks whether a LiveKit live session is active so post-call reset does not drop speakerphone back to earpiece.
+  static Future<void> setLiveSessionActive(bool active) async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _channel.invokeMethod('setLiveSessionActive', {'active': active});
+      debugPrint('[NativeAudioRouter] setLiveSessionActive($active)');
+    } catch (e) {
+      debugPrint('[NativeAudioRouter] Error calling setLiveSessionActive: $e');
+    }
+  }
+
   /// Checks whether speakerphone is currently active.
   static Future<bool> isSpeakerphoneOn() async {
     if (!Platform.isAndroid) return false;

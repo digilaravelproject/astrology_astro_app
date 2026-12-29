@@ -78,6 +78,7 @@ class _LiveRoomScreenState extends State<LiveRoomScreen>
     try {
       WakelockPlus.enable();
     } catch (_) {}
+    unawaited(NativeAudioRouter.setLiveSessionActive(true));
     _controller = Get.find<LiveController>();
     _controller.showLiveBubbleAndNotification(widget.session);
     _viewerCount = widget.session.viewerCount;
@@ -1138,6 +1139,7 @@ class _LiveRoomScreenState extends State<LiveRoomScreen>
     _controller.currentActiveSession.value = null;
     _controller.stopBroadcast(widget.session.id);
     _controller.stopLiveBubbleAndNotification(widget.session.id);
+    unawaited(NativeAudioRouter.setLiveSessionActive(false));
     unawaited(_disconnectLiveKit(updateState: false));
     try {
       final ws = Get.find<WebSocketService>();

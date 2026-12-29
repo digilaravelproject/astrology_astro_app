@@ -36,6 +36,7 @@ class MainActivity : FlutterActivity() {
     private var proximityWakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var isCallAudioActive = false
+    private var isLiveSessionActive = false
     private var hasCapturedAudioInProcess = false
     private var currentSpeakerTarget: Boolean? = null
     private var hasAppliedInitialVolume = false
@@ -110,6 +111,12 @@ class MainActivity : FlutterActivity() {
                 }
                 "resetAudioRoute" -> {
                     resetAudio(audioManager)
+                    result.success(true)
+                }
+                "setLiveSessionActive" -> {
+                    val active = call.argument<Boolean>("active") ?: false
+                    isLiveSessionActive = active
+                    Log.d("AudioRouter", "setLiveSessionActive -> $active")
                     result.success(true)
                 }
                 "isSpeakerphoneOn" -> {
@@ -326,7 +333,7 @@ class MainActivity : FlutterActivity() {
 
                 // If Android HAL re-asserts speakerphone after call teardown when idle, clear it cleanly
                 // Never interfere if an external SIM/Telecom call (MODE_IN_CALL) is active
-                if (!isCallAudioActive && audioFocusRequest == null &&
+                if (!isCallAudioActive && !isLiveSessionActive && audioFocusRequest == null &&
                     device?.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER &&
                     audioManager.mode != AudioManager.MODE_IN_CALL &&
                     !hasActiveCommStreams(audioManager)
@@ -882,7 +889,7 @@ class MainActivity : FlutterActivity() {
 
         val verifyRunnable = Runnable {
             try {
-                if (isCallAudioActive || audioFocusRequest != null) return@Runnable
+                if (isCallAudioActive || isLiveSessionActive || audioFocusRequest != null) return@Runnable
                 val stillStuck = audioManager.mode != AudioManager.MODE_NORMAL || isSpeakerOn(audioManager)
                 if (stillStuck) {
                     // Only defer if an active voice playback stream is still tearing down; never skip reset due to external recordings
@@ -915,6 +922,14 @@ class MainActivity : FlutterActivity() {
             volumeControlStream = AudioManager.USE_DEFAULT_STREAM_TYPE
             if (audioManager.mode == AudioManager.MODE_IN_CALL) {
                 Log.d("AudioRouter", "resetAudio skipped mode/route reset: external MODE_IN_CALL active")
+                return
+            }
+            if (isLiveSessionActive) {
+                // Keep loudspeaker route intact for active LiveKit broadcast/playback after a live call ends
+                if (audioManager.mode != AudioManager.MODE_NORMAL) {
+                    audioManager.mode = AudioManager.MODE_NORMAL
+                }
+                Log.d("AudioRouter", "resetAudio preserved speaker route because live session is active")
                 return
             }
             applyResetCommands(audioManager)
