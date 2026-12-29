@@ -17,6 +17,11 @@ class AuthService implements AuthServiceInterface {
     return await _authRepository.signup(name, mobile);
   }
 
+  bool _isApprovedUser(UserModel user) {
+    final status = user.astrologer?.status.trim().toLowerCase() ?? '';
+    return status == 'approved';
+  }
+
   @override
   Future<ResponseModel> astrologerSignup(Map<String, dynamic> data) async {
     final response = await _authRepository.astrologerSignup(data);
@@ -24,11 +29,15 @@ class AuthService implements AuthServiceInterface {
       final userData = response.body['user'];
       if (userData != null) {
         final user = UserModel.fromJson(userData);
-        await saveUserInfo(user);
-        await SharedPrefs.setBool(AppConstants.isLoggedIn, true);
-      }
-      if (response.token != null) {
-        await saveUserToken(response.token!);
+        if (_isApprovedUser(user)) {
+          await saveUserInfo(user);
+          await SharedPrefs.setBool(AppConstants.isLoggedIn, true);
+          if (response.token != null) {
+            await saveUserToken(response.token!);
+          }
+        } else {
+          await clearUserInfo();
+        }
       }
     }
     return response;
@@ -46,12 +55,17 @@ class AuthService implements AuthServiceInterface {
       final userData = response.body['user'];
       if (userData != null) {
         final user = UserModel.fromJson(userData);
-        await saveUserInfo(user);
-        await SharedPrefs.setBool(AppConstants.isLoggedIn, true);
-        print('[AUTH] User logged in successfully: ${user.name}');
-      }
-      if (response.token != null) {
-        await saveUserToken(response.token!);
+        if (_isApprovedUser(user)) {
+          await saveUserInfo(user);
+          await SharedPrefs.setBool(AppConstants.isLoggedIn, true);
+          print('[AUTH] User logged in successfully: ${user.name}');
+          if (response.token != null) {
+            await saveUserToken(response.token!);
+          }
+        } else {
+          await clearUserInfo();
+          print('[AUTH] Astrologer login blocked — status: ${user.astrologer?.status}');
+        }
       }
     }
     return response;

@@ -25,6 +25,9 @@ import 'package:astro_astrologer/features/chat/presentation/pages/assistance_cha
 import 'package:astro_astrologer/core/services/diagnostics/audio_debug_logger.dart';
 import 'package:astro_astrologer/core/services/local_notification_service.dart';
 import 'package:astro_astrologer/features/home/presentation/controllers/dashboard_controller.dart';
+import 'package:astro_astrologer/features/auth/data/models/user_model.dart';
+import 'package:astro_astrologer/features/auth/presentation/screens/pending_approval_screen.dart';
+import 'package:astro_astrologer/core/services/storage/token_manger.dart';
 
 class SplashController extends GetxController {
   final SplashService _splashService;
@@ -121,6 +124,20 @@ class SplashController extends GetxController {
           );
 
           if (isLoggedIn && userData != null && userData.isNotEmpty) {
+            // Block non-approved astrologers from entering Dashboard on app restart
+            final storedUser = UserModel.fromJsonString(userData);
+            final astroStatus =
+                storedUser?.astrologer?.status.trim().toLowerCase() ?? '';
+            if (storedUser == null || astroStatus != 'approved') {
+              await SharedPrefs.clear();
+              await TokenManager.clearToken();
+              await SharedPrefs.setBool(AppConstants.isLoggedIn, false);
+              Get.offAll(() => PendingApprovalScreen(
+                status: astroStatus.isEmpty ? 'pending' : astroStatus,
+              ));
+              return;
+            }
+
             try {
               if (Get.isRegistered<WebSocketService>()) {
                 Get.find<WebSocketService>().connect();

@@ -16,6 +16,7 @@ import 'package:astro_astrologer/core/services/websocket/websocket_service.dart'
 import 'package:astro_astrologer/core/services/fcm_notification_service.dart';
 import 'package:astro_astrologer/core/services/permissions/app_permission_service.dart';
 import 'package:astro_astrologer/core/services/network/api_client.dart';
+import 'package:astro_astrologer/features/auth/presentation/screens/pending_approval_screen.dart';
 
 class AuthController extends GetxController {
   final LoginUseCase _loginUseCase;
@@ -151,6 +152,22 @@ class AuthController extends GetxController {
     return cleaned;
   }
 
+  String? _approvalStatusFromErrorCode(String? code) {
+    switch (code) {
+      case 'ACCOUNT_PENDING_APPROVAL':
+      case 'ASTROLOGER_PENDING_APPROVAL':
+        return 'pending';
+      case 'ACCOUNT_REJECTED':
+      case 'ASTROLOGER_REJECTED':
+        return 'rejected';
+      case 'ACCOUNT_SUSPENDED':
+      case 'ASTROLOGER_SUSPENDED':
+        return 'suspended';
+      default:
+        return null;
+    }
+  }
+
   void clearLoginError() {
     if (loginError.value.isNotEmpty) loginError.value = '';
     if (isAstrologerNotFound.value) isAstrologerNotFound.value = false;
@@ -271,8 +288,23 @@ class AuthController extends GetxController {
       final response = await _astrologerSignupUseCase.execute(data);
 
       if (response.isSuccess) {
+        UserModel? registeredUser;
+        if (response.body is Map && response.body['user'] != null) {
+          registeredUser = UserModel.fromJson(response.body['user']);
+        }
+        final status = registeredUser?.astrologer?.status.trim().toLowerCase() ?? 'pending';
+
+        if (status != 'approved') {
+          currentUser.value = null;
+          await Get.find<AuthService>().clearUserInfo();
+          Get.offAll(() => PendingApprovalScreen(
+            status: status.isEmpty ? 'pending' : status,
+          ));
+          return;
+        }
+
         CustomSnackBar.showSuccess(response.message);
-        
+
         try {
           Get.find<WebSocketService>().connect();
           FCMNotificationService.registerDeviceToken(null);
@@ -362,6 +394,19 @@ class AuthController extends GetxController {
             response.statusCode == 404 ||
             lowerMsg.contains('not registered as an astrologer') ||
             lowerMsg.contains('not found');
+
+        final statusFromErrorCode = _approvalStatusFromErrorCode(
+          response.errorCode,
+        );
+
+        if (statusFromErrorCode != null) {
+          clearLoginError();
+          Get.offAll(() => PendingApprovalScreen(
+            status: statusFromErrorCode,
+            customMessage: response.message,
+          ));
+          return;
+        }
 
         if (isNotFound) {
           isAstrologerNotFound.value = true;
@@ -559,14 +604,31 @@ class AuthController extends GetxController {
       );
 
       if (response.isSuccess && response.body != null) {
-        _hasVerifiedOtpSuccess = true;
         final userData = response.body['user'];
+        UserModel? parsedUser;
         if (userData != null) {
-          currentUser.value = UserModel.fromJson(userData);
-          print(
-            '[AUTH_CONTROLLER] User data stored: ${currentUser.value?.name}',
-          );
+          parsedUser = UserModel.fromJson(userData);
         }
+
+        final status = parsedUser?.astrologer?.status.trim().toLowerCase() ?? '';
+        if (parsedUser == null || status != 'approved') {
+          currentUser.value = null;
+          otpController.clear();
+          _resendTimer?.cancel();
+          _hasVerifiedOtpSuccess = false;
+          isVerifyingOtp.value = false;
+          await Get.find<AuthService>().clearUserInfo();
+          Get.offAll(() => PendingApprovalScreen(
+            status: status.isEmpty ? 'pending' : status,
+          ));
+          return;
+        }
+
+        _hasVerifiedOtpSuccess = true;
+        currentUser.value = parsedUser;
+        print(
+          '[AUTH_CONTROLLER] User data stored: ${currentUser.value?.name}',
+        );
         otpController.clear();
         _resendTimer?.cancel();
         CustomSnackBar.showSuccess('OTP verified successfully');
@@ -584,6 +646,24 @@ class AuthController extends GetxController {
               : RouteHelper.getPermissionRoute(),
         );
       } else {
+        final statusFromErrorCode = _approvalStatusFromErrorCode(
+          response.errorCode,
+        );
+
+        if (statusFromErrorCode != null) {
+          currentUser.value = null;
+          otpController.clear();
+          _resendTimer?.cancel();
+          _hasVerifiedOtpSuccess = false;
+          isVerifyingOtp.value = false;
+          await Get.find<AuthService>().clearUserInfo();
+          Get.offAll(() => PendingApprovalScreen(
+            status: statusFromErrorCode,
+            customMessage: response.message,
+          ));
+          return;
+        }
+
         otpError.value = _friendlyAuthError(
           response.message,
           statusCode: response.statusCode,
