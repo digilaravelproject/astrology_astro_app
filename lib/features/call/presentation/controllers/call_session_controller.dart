@@ -57,6 +57,7 @@ class CallSessionController extends GetxController with WidgetsBindingObserver {
   Timer? ringingTimer;
   bool isSummaryShown = false;
   bool _isCleaningUp = false;
+  Future<void>? activeCleanupFuture;
   int _cleanupGen = 0;
   int? _lastEndedSessionId;
 
@@ -690,6 +691,8 @@ class CallSessionController extends GetxController with WidgetsBindingObserver {
 
     // Ordered async hardware teardown: stop ringtone -> dispose WebRTC -> stop FGS (only if no newer session started)
     unawaited(TelecomCallBridge.endCall(sessionId: sid?.toString(), reason: statusName));
+    final cleanupCompleter = Completer<void>();
+    activeCleanupFuture = cleanupCompleter.future;
     unawaited(() async {
       try {
         await stopRingtone();
@@ -724,6 +727,10 @@ class CallSessionController extends GetxController with WidgetsBindingObserver {
             status.value = CallStatus.idle;
           }
           _isCleaningUp = false;
+          activeCleanupFuture = null;
+        }
+        if (!cleanupCompleter.isCompleted) {
+          cleanupCompleter.complete();
         }
       }
     }());

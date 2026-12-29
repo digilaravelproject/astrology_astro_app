@@ -106,10 +106,31 @@ class _LiveRoomScreenState extends State<LiveRoomScreen>
               });
             }
           } else if (status == CallStatus.idle && _micPausedForCall) {
-            // CallSessionController.cleanUp() transitions to idle ONLY after WebRTCService.dispose() finishes.
-            if (callCtrl.webrtcService.hasActiveResources) return;
+            // Wait for CallSessionController.cleanUp() async WebRTC hardware release
+            final pendingCleanup = callCtrl.session.activeCleanupFuture;
+            if (pendingCleanup != null) {
+              try {
+                await pendingCleanup.timeout(const Duration(seconds: 4));
+              } catch (_) {}
+            }
+            if (!mounted) return;
+            // If call is no longer idle (new call started), keep mic paused
+            if (callCtrl.status.value != CallStatus.idle) return;
+            // Small safety wait if WebRTC resources are still releasing
+            if (callCtrl.webrtcService.hasActiveResources) {
+              await Future.delayed(const Duration(milliseconds: 500));
+              if (!mounted || callCtrl.status.value != CallStatus.idle) return;
+              if (callCtrl.webrtcService.hasActiveResources) return;
+            }
             _micPausedForCall = false;
-            await _restartLiveMic();
+            final restarted = await _restartLiveMic();
+            if (!restarted && mounted && callCtrl.status.value == CallStatus.idle) {
+              // One delayed retry so live audio never stays permanently dead after a call
+              await Future.delayed(const Duration(milliseconds: 800));
+              if (mounted && callCtrl.status.value == CallStatus.idle && !_hasActiveCall()) {
+                await _restartLiveMic();
+              }
+            }
           }
         }).catchError((Object e) {
           debugPrint('[LIVE] Mic handover error: $e');
@@ -688,26 +709,36 @@ class _LiveRoomScreenState extends State<LiveRoomScreen>
       // 4. Create local audio track (skip if a 1-on-1 WebRTC call currently owns mic hardware)
       final callOwnsMic = _hasActiveCall();
       if (permResult.micGranted && !callOwnsMic) {
-        final audioTrack = await LocalAudioTrack.create(
-          const AudioCaptureOptions(
-            autoGainControl: true,
-            echoCancellation: true,
-            noiseSuppression: true, // Turn on for better quality without much CPU overhead
-          ),
-        );
-        final audioPub = await room.localParticipant?.publishAudioTrack(
-          audioTrack,
-          publishOptions: const AudioPublishOptions(
-            encoding: AudioEncoding.presetSpeech, // Optimize for speech instead of MusicHighQuality
-            dtx: false,
-          ),
-        );
-        _localAudioTrack = audioTrack;
-        if (audioPub != null) {
-          _reportMediaStatus(audioPub, 'on');
+        try {
+          final audioTrack = await LocalAudioTrack.create(
+            const AudioCaptureOptions(
+              autoGainControl: true,
+              echoCancellation: true,
+              noiseSuppression: true, // Turn on for better quality without much CPU overhead
+            ),
+          );
+          final audioPub = await room.localParticipant?.publishAudioTrack(
+            audioTrack,
+            publishOptions: const AudioPublishOptions(
+              encoding: AudioEncoding.presetSpeech, // Optimize for speech instead of MusicHighQuality
+              dtx: false,
+            ),
+          );
+          _localAudioTrack = audioTrack;
+          if (audioPub != null) {
+            _isMuted = false;
+            await _reportMediaStatus(audioPub, 'on');
+          } else {
+            _isMuted = true;
+          }
+        } catch (audioErr) {
+          debugPrint('[LIVE] Error creating/publishing initial audio track: $audioErr');
+          _isMuted = true;
         }
       } else if (callOwnsMic) {
         _micPausedForCall = true;
+        _isMuted = true;
+      } else {
         _isMuted = true;
       }
 
