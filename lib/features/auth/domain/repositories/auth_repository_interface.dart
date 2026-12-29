@@ -6,8 +6,8 @@ abstract class AuthRepositoryInterface {
   Future<ResponseModel> astrologerSignup(Map<String, dynamic> data);
   Future<ResponseModel> login(String mobile);
   Future<ResponseModel> verifyOtp(String mobile, String otp);
-  Future<ResponseModel> sendOtp(String mobile, String otp);
-  Future<ResponseModel> resendOtp(String mobile, String otp);
+  Future<ResponseModel> sendOtp(String mobile);
+  Future<ResponseModel> resendOtp(String mobile);
   Future<ResponseModel> updateProfilePhoto(File image);
   Future<ResponseModel> updateProfile(Map<String, dynamic> data);
   Future<ResponseModel> getProfile(int id);

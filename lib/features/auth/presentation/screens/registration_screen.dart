@@ -35,6 +35,7 @@ class _RegistrationScreenState extends State<RegistrationScreen>
 
   String? _nameError;
   String? _mobileError;
+  String? _emailError;
   String? _cityError;
   String? _countryError;
   String? _experienceError;
@@ -49,6 +50,7 @@ class _RegistrationScreenState extends State<RegistrationScreen>
     setState(() {
       _nameError = null;
       _mobileError = null;
+      _emailError = null;
       _cityError = null;
       _countryError = null;
       _experienceError = null;
@@ -203,6 +205,11 @@ class _RegistrationScreenState extends State<RegistrationScreen>
           setState(
             () => _mobileError = 'Please enter a valid 10-digit mobile number',
           );
+          isValid = false;
+        }
+        final email = _emailController.text.trim();
+        if (email.isNotEmpty && !GetUtils.isEmail(email)) {
+          setState(() => _emailError = 'Please enter a valid email address');
           isValid = false;
         }
         if (_cityController.text.trim().isEmpty) {
@@ -472,6 +479,8 @@ class _RegistrationScreenState extends State<RegistrationScreen>
               'example@email.com',
               Icons.email_outlined,
               keyboard: TextInputType.emailAddress,
+              errorText: _emailError,
+              onChanged: (v) => setState(() => _emailError = null),
             ),
           ]),
           const SizedBox(height: 14),

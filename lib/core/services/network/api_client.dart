@@ -308,6 +308,7 @@ class ApiClient {
     bool showToaster = AppConstants.showToaster,
     bool showErrorScreen = AppConstants.isHandleErrorScreen,
     bool showInternetScreen = AppConstants.isHandleInternetScreen,
+    int maxRetries = 3,
   }) async {
     if (showInternetScreen &&
         !(await _checkInternetConnection(showDialog: showInternetScreen))) {
@@ -317,7 +318,6 @@ class ApiClient {
       );
     }
 
-    int maxRetries = 3;
     List<int> backoffs = [1, 2, 4];
 
     for (int attempt = 0; attempt <= maxRetries; attempt++) {
@@ -350,17 +350,24 @@ class ApiClient {
         bool is429 = false;
         bool is401 = false;
         bool isCancel = false;
+        bool isClientError = false;
         if (e is dio.DioException) {
-          if (e.response?.statusCode == 429) is429 = true;
-          if (e.response?.statusCode == 401) is401 = true;
+          final statusCode = e.response?.statusCode ?? 0;
+          if (statusCode == 429) is429 = true;
+          if (statusCode == 401) is401 = true;
+          if (statusCode >= 400 && statusCode < 500) isClientError = true;
           if (e.type == dio.DioExceptionType.cancel) isCancel = true;
         }
 
-        if (isLastAttempt || is401 || isCancel) {
-          if (!is401 && !isCancel) {
+        if (isLastAttempt || is401 || isCancel || (isClientError && !(is429 && path.contains('/watch')))) {
+          if (!is401 && !isCancel && !isClientError) {
             Logger.e('|❌ Max retries reached for POST: $path. Error: $e');
           }
-          return ApiChecker.handleError(e, showErrorScreen: showErrorScreen);
+          return ApiChecker.handleError(
+            e,
+            showErrorScreen: showErrorScreen,
+            showToaster: showToaster,
+          );
         }
 
         int sleepSec = is429 && path.contains('/watch') ? 5 : backoffs[attempt];

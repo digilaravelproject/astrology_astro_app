@@ -119,12 +119,13 @@ class ApiChecker {
   static ResponseModel handleError(
     dynamic error, {
     bool showErrorScreen = false,
+    bool showToaster = true,
   }) {
     final responseModel = _processError(
       error,
       showErrorScreen: showErrorScreen,
     );
-    if (!showErrorScreen) {
+    if (!showErrorScreen && showToaster) {
       final isLimitError =
           responseModel.message.toLowerCase().contains('limit') ||
           (responseModel.errors != null &&

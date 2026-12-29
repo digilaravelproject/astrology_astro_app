@@ -74,24 +74,35 @@ class AuthRepository implements AuthRepositoryInterface {
 
   @override
   Future<ResponseModel> verifyOtp(String mobile, String otp) async {
-    final data = dio.FormData.fromMap({'phone': mobile, 'otp': otp});
-    return await _apiClient.post(AppUrls.verifyOtp, data: data);
-  }
-
-  @override
-  Future<ResponseModel> sendOtp(String mobile, String otp) async {
-    final data = dio.FormData.fromMap({'phone': mobile, 'otp': otp});
     return await _apiClient.post(
-      AppUrls.sendOtp,
-      data: data,
+      AppUrls.verifyOtp,
+      data: {'phone': mobile, 'otp': otp},
+      options: dio.Options(headers: {'no_auth': true}),
       showToaster: false,
+      maxRetries: 0,
     );
   }
 
   @override
-  Future<ResponseModel> resendOtp(String mobile, String otp) async {
-    final data = dio.FormData.fromMap({'phone': mobile, 'otp': otp});
-    return await _apiClient.post(AppUrls.resendOtp, data: data);
+  Future<ResponseModel> sendOtp(String mobile) async {
+    return await _apiClient.post(
+      AppUrls.sendOtp,
+      data: {'phone': mobile},
+      options: dio.Options(headers: {'no_auth': true}),
+      showToaster: false,
+      maxRetries: 0,
+    );
+  }
+
+  @override
+  Future<ResponseModel> resendOtp(String mobile) async {
+    return await _apiClient.post(
+      AppUrls.resendOtp,
+      data: {'phone': mobile},
+      options: dio.Options(headers: {'no_auth': true}),
+      showToaster: false,
+      maxRetries: 0,
+    );
   }
 
   @override

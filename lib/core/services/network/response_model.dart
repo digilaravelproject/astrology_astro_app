@@ -7,6 +7,7 @@ class ResponseModel {
   final int? statusCode;
   final List<ErrorDetail>? errors;
   final String? token;
+  final String? errorCode;
 
   const ResponseModel({
     required this.isSuccess,
@@ -15,6 +16,7 @@ class ResponseModel {
     this.statusCode,
     this.errors,
     this.token,
+    this.errorCode,
   });
 
   /// Factory method to create ResponseModel from JSON
@@ -73,6 +75,7 @@ class ResponseModel {
       statusCode: statusCode,
       errors: errors,
       token: json['token']?.toString(),
+      errorCode: json['error_code']?.toString(),
     );
   }
 
@@ -92,6 +95,8 @@ class ResponseModel {
     dynamic body,
     int? statusCode,
     List<ErrorDetail>? errors,
+    String? token,
+    String? errorCode,
   }) {
     return ResponseModel(
       isSuccess: isSuccess ?? this.isSuccess,
@@ -99,6 +104,8 @@ class ResponseModel {
       body: body ?? this.body,
       statusCode: statusCode ?? this.statusCode,
       errors: errors ?? this.errors,
+      token: token ?? this.token,
+      errorCode: errorCode ?? this.errorCode,
     );
   }
 

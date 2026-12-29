@@ -82,12 +82,12 @@ class CustomSnackBar {
     String title = 'Error',
     bool isApiError = false,
   }) {
-    // _show(
-    //   title: title,
-    //   message: message,
-    //   backgroundColor: AppColors.errorColor,
-    //   icon: Icons.error_rounded,
-    // );
+    _show(
+      title: title,
+      message: message,
+      backgroundColor: AppColors.errorColor,
+      icon: Icons.error_rounded,
+    );
   }
 
   static void showInfo(String message, {String title = 'Info'}) {

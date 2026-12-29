@@ -52,20 +52,19 @@ class AuthService implements AuthServiceInterface {
       }
       if (response.token != null) {
         await saveUserToken(response.token!);
-        print('[AUTH] Token saved: ${response.token}');
       }
     }
     return response;
   }
 
   @override
-  Future<ResponseModel> sendOtp(String mobile, String otp) async {
-    return await _authRepository.sendOtp(mobile, otp);
+  Future<ResponseModel> sendOtp(String mobile) async {
+    return await _authRepository.sendOtp(mobile);
   }
 
   @override
-  Future<ResponseModel> resendOtp(String mobile, String otp) async {
-    return await _authRepository.resendOtp(mobile, otp);
+  Future<ResponseModel> resendOtp(String mobile) async {
+    return await _authRepository.resendOtp(mobile);
   }
 
   @override

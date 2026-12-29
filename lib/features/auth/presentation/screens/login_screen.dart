@@ -15,7 +15,6 @@ class LoginScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final authController = Get.find<AuthController>();
-    final errorMessage = ''.obs;
 
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: const SystemUiOverlayStyle(
@@ -90,56 +89,109 @@ class LoginScreen extends StatelessWidget {
                       const SizedBox(height: 20),
 
                       // Phone Input
-                      _buildPhoneInput(authController, errorMessage),
+                      _buildPhoneInput(authController),
 
-                      // Error message
-                      Obx(
-                        () =>
-                            errorMessage.value.isNotEmpty
-                                ? Padding(
-                                  padding: const EdgeInsets.only(
-                                    top: 8,
-                                    left: 20,
+                      // Inline error message + Register Now CTA for ASTROLOGER_NOT_FOUND
+                      Obx(() {
+                        final msg = authController.loginError.value;
+                        final isNotFound =
+                            authController.isAstrologerNotFound.value;
+                        if (msg.isEmpty) return const SizedBox.shrink();
+                        return Container(
+                          width: double.infinity,
+                          margin: const EdgeInsets.only(top: 14),
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: Colors.red.shade50,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: Colors.red.shade200),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Icon(
+                                    Icons.error_outline_rounded,
+                                    color: Colors.red.shade700,
+                                    size: 18,
                                   ),
-                                  child: AppText(
-                                    errorMessage.value,
-                                    fontSize: 12,
-                                    color: Colors.red,
-                                    fontWeight: FontWeight.w500,
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: AppText(
+                                      msg,
+                                      fontSize: 12.5,
+                                      color: Colors.red.shade800,
+                                      fontWeight: FontWeight.w500,
+                                      height: 1.35,
+                                    ),
                                   ),
-                                )
-                                : const SizedBox.shrink(),
-                      ),
+                                ],
+                              ),
+                              if (isNotFound) ...[
+                                const SizedBox(height: 10),
+                                SizedBox(
+                                  width: double.infinity,
+                                  child: OutlinedButton.icon(
+                                    onPressed:
+                                        () => Get.to(
+                                          () => const RegistrationScreen(),
+                                          transition: Transition.rightToLeft,
+                                        ),
+                                    icon: const Icon(
+                                      Icons.person_add_alt_1_rounded,
+                                      size: 16,
+                                    ),
+                                    label: AppText(
+                                      'Register Now'.tr,
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w700,
+                                      color: AppColors.primaryColor,
+                                    ),
+                                    style: OutlinedButton.styleFrom(
+                                      foregroundColor: AppColors.primaryColor,
+                                      side: const BorderSide(
+                                        color: AppColors.primaryColor,
+                                      ),
+                                      backgroundColor: Colors.white,
+                                      padding: const EdgeInsets.symmetric(
+                                        vertical: 10,
+                                      ),
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(10),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        );
+                      }),
 
-                      const SizedBox(height: 30),
+                      const SizedBox(height: 24),
 
                       // Send OTP Button
-                      Obx(
-                        () => CustomButton(
-                          text: 'Send OTP'.tr,
-                          isLoading: authController.isSendingOtp.value,
+                      Obx(() {
+                        final cooldown =
+                            authController.sendOtpCooldownSeconds.value;
+                        final isBusy = authController.isSendingOtp.value;
+                        return CustomButton(
+                          text:
+                              cooldown > 0
+                                  ? 'Wait ${cooldown}s'
+                                  : 'Send OTP'.tr,
+                          isLoading: isBusy,
+                          isDisabled: cooldown > 0,
                           borderRadius: 100,
                           onPressed: () {
-                            // Validate mobile number before proceeding
-                            if (authController.mobileController.text.isEmpty) {
-                              errorMessage.value = 'Please enter mobile number';
-                              return;
-                            }
-
-                            if (authController.mobileController.text.length !=
-                                10) {
-                              errorMessage.value =
-                                  'Please enter valid 10-digit mobile number';
-                              return;
-                            }
-
-                            // Clear error and proceed
-                            errorMessage.value = '';
-                            // Call sendOtp API
+                            if (cooldown > 0 || isBusy) return;
+                            FocusScope.of(context).unfocus();
                             authController.sendOtp();
                           },
-                        ),
-                      ),
+                        );
+                      }),
 
                       const SizedBox(height: 16),
 
@@ -186,10 +238,7 @@ class LoginScreen extends StatelessWidget {
     );
   }
 
-  Widget _buildPhoneInput(
-    AuthController authController,
-    RxString errorMessage,
-  ) {
+  Widget _buildPhoneInput(AuthController authController) {
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 20),
@@ -207,15 +256,17 @@ class LoginScreen extends StatelessWidget {
                 child: TextFormField(
                   controller: authController.mobileController,
                   keyboardType: TextInputType.phone,
+                  textInputAction: TextInputAction.done,
                   inputFormatters: [
                     FilteringTextInputFormatter.digitsOnly,
                     LengthLimitingTextInputFormatter(10),
                   ],
                   onChanged: (value) {
-                    // Clear error when user starts typing
-                    if (errorMessage.value.isNotEmpty) {
-                      errorMessage.value = '';
-                    }
+                    authController.clearLoginError();
+                  },
+                  onFieldSubmitted: (_) {
+                    FocusManager.instance.primaryFocus?.unfocus();
+                    authController.sendOtp();
                   },
                   style: TextStyle(
                     fontSize: 14,

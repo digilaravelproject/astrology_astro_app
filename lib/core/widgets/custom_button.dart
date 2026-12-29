@@ -12,6 +12,7 @@ class CustomButton extends StatelessWidget {
   final String text;
   final VoidCallback onPressed;
   final bool isLoading;
+  final bool isDisabled;
   final Color? backgroundColor;
   final Color? textColor;
   final double? width;
@@ -33,6 +34,7 @@ class CustomButton extends StatelessWidget {
     required this.text,
     required this.onPressed,
     this.isLoading = false,
+    this.isDisabled = false,
     this.backgroundColor,
     this.textColor,
     this.width,
@@ -56,7 +58,7 @@ class CustomButton extends StatelessWidget {
       width: width ?? double.infinity,
       height: height ?? Dimensions.buttonHeight,
       child: ElevatedButton(
-        onPressed: isLoading ? null : onPressed,
+        onPressed: (isLoading || isDisabled) ? null : onPressed,
         style: _getButtonStyle(radius),
         child:
             isLoading
