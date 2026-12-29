@@ -146,8 +146,10 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
                       () => CustomButton(
                         text: 'Verify'.tr,
                         borderRadius: 100,
-                        isLoading: authController.isLoading.value,
+                        isLoading: authController.isVerifyingOtp.value || authController.isLoading.value,
+                        isDisabled: authController.isVerifyingOtp.value || authController.isLoading.value,
                         onPressed: () {
+                          if (authController.isVerifyingOtp.value || authController.isLoading.value) return;
                           FocusScope.of(context).unfocus();
                           _syncOtpToController();
                           authController.verifyOtp();

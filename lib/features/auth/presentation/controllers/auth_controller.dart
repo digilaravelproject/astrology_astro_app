@@ -66,6 +66,8 @@ class AuthController extends GetxController {
   final isLoading = false.obs;
   final isSendingOtp =
       false.obs; // sirf OTP button ke liye — kabhi kabhi click nahi hota tha
+  final isVerifyingOtp = false.obs;
+  bool _hasVerifiedOtpSuccess = false;
   final loginError = ''.obs;
   final isAstrologerNotFound = false.obs;
   final otpError = ''.obs;
@@ -318,6 +320,7 @@ class AuthController extends GetxController {
   }
 
   Future<void> sendOtp() async {
+    if (isSendingOtp.value) return;
     if (sendOtpCooldownSeconds.value > 0) {
       loginError.value =
           'Please wait ${sendOtpCooldownSeconds.value} seconds before requesting a new OTP.';
@@ -345,6 +348,8 @@ class AuthController extends GetxController {
       if (response.isSuccess) {
         currentMobile.value = mobile;
         await Get.find<AuthService>().saveMobile(mobile);
+        _hasVerifiedOtpSuccess = false;
+        isVerifyingOtp.value = false;
         startResendTimer(30);
         otpError.value = '';
         otpController.clear();
@@ -385,6 +390,7 @@ class AuthController extends GetxController {
   }
 
   Future<void> resendOtp() async {
+    if (isSendingOtp.value || isVerifyingOtp.value) return;
     if (!canResendOtp.value && resendTimerSeconds.value > 0) return;
 
     try {
@@ -537,11 +543,13 @@ class AuthController extends GetxController {
   }
 
   Future<void> verifyOtp() async {
+    if (isVerifyingOtp.value || _hasVerifiedOtpSuccess) return;
     if (otpController.text.trim().length != 4) {
       otpError.value = 'Please enter valid 4-digit OTP';
       return;
     }
 
+    isVerifyingOtp.value = true;
     try {
       isLoading.value = true;
       otpError.value = '';
@@ -551,6 +559,7 @@ class AuthController extends GetxController {
       );
 
       if (response.isSuccess && response.body != null) {
+        _hasVerifiedOtpSuccess = true;
         final userData = response.body['user'];
         if (userData != null) {
           currentUser.value = UserModel.fromJson(userData);
@@ -585,6 +594,9 @@ class AuthController extends GetxController {
       otpError.value = _friendlyAuthError(e.toString());
     } finally {
       isLoading.value = false;
+      if (!_hasVerifiedOtpSuccess) {
+        isVerifyingOtp.value = false;
+      }
     }
   }
 
