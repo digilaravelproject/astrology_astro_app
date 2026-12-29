@@ -57,6 +57,8 @@ class CallSessionController extends GetxController with WidgetsBindingObserver {
   Timer? ringingTimer;
   bool isSummaryShown = false;
   bool _isCleaningUp = false;
+  bool _isLiveCallDialogOpen = false;
+  int? _lastHandledIncomingSessionId;
   Future<void>? activeCleanupFuture;
   int _cleanupGen = 0;
   int? _lastEndedSessionId;
@@ -77,6 +79,11 @@ class CallSessionController extends GetxController with WidgetsBindingObserver {
     super.onInit();
     WidgetsBinding.instance.addObserver(this);
     setupWebSocketListeners();
+    ever(status, (CallStatus st) {
+      if (st != CallStatus.ringing) {
+        _dismissLiveCallDialog();
+      }
+    });
     _fgsTaskDataCallback = (data) {
       if (data is Map && data['action'] == 'tap') {
         if (sessionId != null &&
@@ -104,13 +111,17 @@ class CallSessionController extends GetxController with WidgetsBindingObserver {
           final int incomingSessionId =
               int.tryParse(session['id']?.toString() ?? '') ?? 0;
           if (incomingSessionId > 0 &&
-              LocalNotificationService.isSessionCancelled(
-                incomingSessionId.toString(),
-              )) {
+              (incomingSessionId == _lastHandledIncomingSessionId ||
+                  LocalNotificationService.isSessionCancelled(
+                    incomingSessionId.toString(),
+                  ))) {
             debugPrint(
-              '[CallSessionController] Incoming call $incomingSessionId already cancelled. Skipping.',
+              '[CallSessionController] Incoming call $incomingSessionId already handled or cancelled. Skipping.',
             );
             return;
+          }
+          if (incomingSessionId > 0) {
+            _lastHandledIncomingSessionId = incomingSessionId;
           }
           sessionId = incomingSessionId;
           consumerId = int.tryParse(callerData['id']?.toString() ?? '') ?? 0;
@@ -254,6 +265,10 @@ class CallSessionController extends GetxController with WidgetsBindingObserver {
   }
 
   void handleIncomingCall(String offerSdp, {bool isLiveCall = false}) {
+    if (status.value == CallStatus.ongoing) {
+      debugPrint('[CallSessionController] Ignoring incoming call while another call is ongoing.');
+      return;
+    }
     incomingOfferSdp = offerSdp;
     isSummaryShown = false;
     status.value = CallStatus.ringing;
@@ -296,8 +311,24 @@ class CallSessionController extends GetxController with WidgetsBindingObserver {
     );
   }
 
+  void _dismissLiveCallDialog() {
+    if (_isLiveCallDialogOpen && (Get.isDialogOpen ?? false)) {
+      _isLiveCallDialogOpen = false;
+      try {
+        Get.back();
+      } catch (_) {}
+    } else {
+      _isLiveCallDialogOpen = false;
+    }
+  }
+
   void _showLiveCallIncomingDialog() {
-    if (Get.isDialogOpen ?? false) return;
+    if (_isLiveCallDialogOpen ||
+        (Get.isDialogOpen ?? false) ||
+        status.value != CallStatus.ringing) {
+      return;
+    }
+    _isLiveCallDialogOpen = true;
     Get.dialog(
       Align(
         alignment: Alignment.topCenter,
@@ -369,7 +400,7 @@ class CallSessionController extends GetxController with WidgetsBindingObserver {
                 ),
                 GestureDetector(
                   onTap: () {
-                    Get.back();
+                    _dismissLiveCallDialog();
                     _orchestrator.rejectCall();
                   },
                   child: Container(
@@ -388,7 +419,7 @@ class CallSessionController extends GetxController with WidgetsBindingObserver {
                 const SizedBox(width: 12),
                 GestureDetector(
                   onTap: () async {
-                    Get.back();
+                    _dismissLiveCallDialog();
                     String sdp = incomingOfferSdp ?? '';
                     if (sdp.isEmpty && sessionId != null) {
                       sdp =
@@ -417,7 +448,9 @@ class CallSessionController extends GetxController with WidgetsBindingObserver {
         ),
       ),
       barrierDismissible: false,
-    );
+    ).whenComplete(() {
+      _isLiveCallDialogOpen = false;
+    });
   }
 
   void handleCallDismissed(String reason, {int? expectedSessionId}) {
@@ -642,6 +675,8 @@ class CallSessionController extends GetxController with WidgetsBindingObserver {
     final int gen = ++_cleanupGen;
     final sid = sessionId;
     final statusName = status.value.name;
+    _dismissLiveCallDialog();
+    _lastHandledIncomingSessionId = null;
 
     AudioDebugLogger.instance.logAsync(
       'CallSession',
