@@ -280,7 +280,11 @@ class ApiClient {
           if (!is401 && !isCancel) {
             Logger.e('|❌ Max retries reached for GET: $path. Error: $e');
           }
-          return ApiChecker.handleError(e, showErrorScreen: showErrorScreen);
+          return ApiChecker.handleError(
+            e,
+            showErrorScreen: showErrorScreen,
+            showToaster: showToaster,
+          );
         }
 
         int sleepSec = is429 && path.contains('/watch') ? 5 : backoffs[attempt];

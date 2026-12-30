@@ -1,5 +1,7 @@
 import 'package:get/get.dart';
 import 'package:flutter/material.dart';
+import 'package:astro_astrologer/core/constants/app_constants.dart';
+import 'package:astro_astrologer/core/services/storage/shared_prefs.dart';
 import 'package:astro_astrologer/features/wallet/data/models/wallet_summary_model.dart';
 import 'package:astro_astrologer/features/wallet/data/models/wallet_transaction_model.dart';
 import 'package:astro_astrologer/features/wallet/domain/usecases/get_wallet_summary_usecase.dart';
@@ -45,9 +47,12 @@ class WalletController extends GetxController {
   @override
   void onInit() {
     super.onInit();
-    fetchWalletSummary();
-    fetchEarnings(isRefresh: true);
-    fetchWithdrawals(isRefresh: true);
+    final isLoggedIn = SharedPrefs.getBool(AppConstants.isLoggedIn) ?? false;
+    if (isLoggedIn) {
+      fetchWalletSummary();
+      fetchEarnings(isRefresh: true);
+      fetchWithdrawals(isRefresh: true);
+    }
   }
 
   Future<void> fetchWalletSummary() async {

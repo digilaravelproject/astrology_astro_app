@@ -4,6 +4,9 @@ import 'package:astro_astrologer/features/offers/domain/usecases/toggle_offer_us
 import 'package:astro_astrologer/features/offers/domain/usecases/get_offer_history_usecase.dart';
 import 'package:astro_astrologer/features/offers/data/models/offer_model.dart';
 import 'package:astro_astrologer/features/offers/data/models/offer_history_model.dart';
+import 'package:astro_astrologer/core/constants/app_constants.dart';
+import 'package:astro_astrologer/core/services/storage/shared_prefs.dart';
+import 'package:astro_astrologer/features/auth/presentation/controllers/auth_controller.dart';
 import 'package:astro_astrologer/core/utils/custom_snackbar.dart';
 
 class OfferController extends GetxController {
@@ -29,8 +32,21 @@ class OfferController extends GetxController {
   @override
   void onInit() {
     super.onInit();
-    fetchOffers();
-    fetchHistory();
+    final isLoggedIn = SharedPrefs.getBool(AppConstants.isLoggedIn) ?? false;
+    if (isLoggedIn) {
+      fetchOffers();
+      fetchHistory();
+    }
+
+    if (Get.isRegistered<AuthController>()) {
+      final authController = Get.find<AuthController>();
+      ever(authController.currentUser, (user) {
+        if (user != null) {
+          fetchOffers();
+          fetchHistory();
+        }
+      });
+    }
   }
 
   Future<void> fetchOffers() async {
