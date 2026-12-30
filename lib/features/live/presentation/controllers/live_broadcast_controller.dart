@@ -1,3 +1,4 @@
+import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:get/get.dart';
 import 'package:intl/intl.dart';
@@ -67,9 +68,87 @@ class LiveBroadcastController extends GetxController {
     required int duration,
     required int maxParticipants,
     bool isInstant = false,
+    bool forceNew = false,
   }) async {
     try {
       if (isInstant) {
+        if (!forceNew) {
+          await _sessionCtrl.checkCurrentActiveSession(autoNavigate: false);
+          final existing = _sessionCtrl.currentActiveSession.value;
+          if (existing != null && existing.status == 'ongoing') {
+            final choice = await Get.dialog<String>(
+              AlertDialog(
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(18),
+                ),
+                title: Text(
+                  'Active Live Session Found'.tr,
+                  style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 18),
+                ),
+                content: Text(
+                  'You are currently live in "${existing.title}". What would you like to do?'
+                      .tr,
+                ),
+                actionsAlignment: MainAxisAlignment.end,
+                actions: [
+                  TextButton(
+                    onPressed: () => Get.back(result: 'cancel'),
+                    child: Text(
+                      'Cancel'.tr,
+                      style: const TextStyle(color: Colors.grey),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () => Get.back(result: 'new'),
+                    child: Text(
+                      'New Live'.tr,
+                      style: const TextStyle(
+                        color: Colors.red,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  ElevatedButton(
+                    onPressed: () => Get.back(result: 'rejoin'),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.green.shade600,
+                      foregroundColor: Colors.white,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                    child: Text(
+                      'Rejoin'.tr,
+                      style: const TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                ],
+              ),
+              barrierDismissible: true,
+            );
+
+            if (choice == 'rejoin') {
+              if (Get.isBottomSheetOpen ?? false) Get.back();
+              await Future.delayed(const Duration(milliseconds: 120));
+              await _sessionCtrl.rejoinSession(existing);
+              return;
+            } else if (choice == 'new') {
+              isCreating.value = true;
+              await stopBroadcast(existing.id);
+              final ended = await stopSession(existing.id);
+              isCreating.value = false;
+              if (!ended) {
+                CustomSnackBar.showError(
+                  'Could not end your previous live session. Please try again.',
+                );
+                return;
+              }
+            } else {
+              return;
+            }
+          }
+        }
+
         final hasPermissions = await _ensureMediaPermissions();
         if (!hasPermissions) return;
       }
@@ -146,7 +225,7 @@ class LiveBroadcastController extends GetxController {
             arguments: sessionToOpen,
           )?.then((_) {
             _sessionCtrl.isRoomOpen = false;
-            _sessionCtrl.currentActiveSession.value = null;
+            _sessionCtrl.checkCurrentActiveSession(autoNavigate: false);
           });
         }
       } else {
@@ -229,7 +308,7 @@ class LiveBroadcastController extends GetxController {
             arguments: sessionToOpen,
           )?.then((_) {
             _sessionCtrl.isRoomOpen = false;
-            _sessionCtrl.currentActiveSession.value = null;
+            _sessionCtrl.checkCurrentActiveSession(autoNavigate: false);
           });
         }
       } else {
@@ -243,30 +322,30 @@ class LiveBroadcastController extends GetxController {
     }
   }
 
-  Future<void> stopSession(int id) async {
+  Future<bool> stopSession(int id) async {
     try {
       _sessionCtrl.isLoading.value = true;
-      // Preemptively reset local state
-      _sessionCtrl.isRoomOpen = false;
-      _sessionCtrl.currentActiveSession.value = null;
-      _sessionCtrl.stopLiveBubbleAndNotification(id);
 
       final result = await _stopSessionUseCase.call(id);
       if (result.isSuccess) {
+        _sessionCtrl.isRoomOpen = false;
+        _sessionCtrl.currentActiveSession.value = null;
+        _sessionCtrl.stopLiveBubbleAndNotification(id);
         ApiChecker.handleResponse(result, showSuccess: true);
         await _sessionCtrl.getSessions();
         await _sessionCtrl.checkCurrentActiveSession(autoNavigate: false);
+        return true;
       } else {
         ApiChecker.handleResponse(result);
+        await _sessionCtrl.checkCurrentActiveSession(autoNavigate: false);
+        return false;
       }
     } catch (e) {
       print('[LIVE] Exception in stopSession: $e');
       CustomSnackBar.showError('Something went wrong: $e');
+      return false;
     } finally {
       _sessionCtrl.isLoading.value = false;
-      _sessionCtrl.isRoomOpen = false;
-      _sessionCtrl.currentActiveSession.value = null;
-      _sessionCtrl.stopLiveBubbleAndNotification(id);
     }
   }
 

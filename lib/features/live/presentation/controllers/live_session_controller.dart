@@ -1,5 +1,6 @@
 import 'package:get/get.dart';
 import 'package:astro_astrologer/core/constants/app_constants.dart';
+import 'package:astro_astrologer/core/services/permissions/app_permission_service.dart';
 import 'package:astro_astrologer/core/services/storage/shared_prefs.dart';
 import 'package:astro_astrologer/core/services/local_notification_service.dart';
 import 'package:astro_astrologer/core/utils/custom_snackbar.dart';
@@ -34,7 +35,7 @@ class LiveSessionController extends GetxController {
     final isLoggedIn = SharedPrefs.getBool(AppConstants.isLoggedIn) ?? false;
     if (isLoggedIn) {
       getSessions();
-      checkCurrentActiveSession();
+      checkCurrentActiveSession(autoNavigate: false);
     }
   }
 
@@ -78,7 +79,8 @@ class LiveSessionController extends GetxController {
             isRoomOpen = true;
             Get.toNamed(AppRoutes.liveRoomScreen, arguments: session)?.then((_) {
               isRoomOpen = false;
-              currentActiveSession.value = null;
+              // Re-sync with server instead of blindly clearing an ongoing session
+              checkCurrentActiveSession(autoNavigate: false);
             });
           }
         } else {
@@ -98,6 +100,27 @@ class LiveSessionController extends GetxController {
     } catch (e) {
       print('[LIVE] Exception in checkCurrentActiveSession: $e');
     }
+  }
+
+  Future<void> rejoinSession(LiveSessionModel session) async {
+    if (isRoomOpen) return;
+    final hasPerms = await AppPermissionService.ensureCameraAndMicPermissions(
+      requireMic: true,
+      cameraMessage: 'Please allow camera permission to rejoin live',
+      micMessage: 'Please allow microphone permission to rejoin live',
+    );
+    if (!hasPerms.allGranted) return;
+
+    currentActiveSession.value = session;
+    showLiveBubbleAndNotification(session);
+    isRoomOpen = true;
+    Get.toNamed(
+      AppRoutes.liveRoomScreen,
+      arguments: session,
+    )?.then((_) {
+      isRoomOpen = false;
+      checkCurrentActiveSession(autoNavigate: false);
+    });
   }
 
   Future<void> getSessions() async {

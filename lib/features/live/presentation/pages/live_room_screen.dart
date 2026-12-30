@@ -62,6 +62,8 @@ class _LiveRoomScreenState extends State<LiveRoomScreen>
   bool _isReconnecting = false;
   bool _isDisposing = false;
   bool _intentionalDisconnect = false;
+  bool _endedExplicitly = false;
+  bool _isExitDialogOpen = false;
   Timer? _reconnectGraceTimer;
   Timer? _reconnectRetryTimer;
   int _reconnectAttempts = 0;
@@ -1136,9 +1138,15 @@ class _LiveRoomScreenState extends State<LiveRoomScreen>
     _viewerCountSubscription?.cancel();
     _scrollController.dispose();
     _controller.isRoomOpen = false;
-    _controller.currentActiveSession.value = null;
-    _controller.stopBroadcast(widget.session.id);
-    _controller.stopLiveBubbleAndNotification(widget.session.id);
+    if (_endedExplicitly) {
+      _controller.currentActiveSession.value = null;
+      _controller.stopBroadcast(widget.session.id);
+      _controller.stopLiveBubbleAndNotification(widget.session.id);
+    } else {
+      // User left screen without ending live: keep session alive for rejoin
+      _controller.currentActiveSession.value = widget.session;
+      _controller.showLiveBubbleAndNotification(widget.session);
+    }
     unawaited(NativeAudioRouter.setLiveSessionActive(false));
     unawaited(_disconnectLiveKit(updateState: false));
     try {
@@ -1411,19 +1419,22 @@ class _LiveRoomScreenState extends State<LiveRoomScreen>
                               ),
                               TextButton(
                                 onPressed: () async {
+                                  _endedExplicitly = true;
                                   _intentionalDisconnect = true;
                                   _reconnectGraceTimer?.cancel();
                                   _reconnectRetryTimer?.cancel();
                                   Get.back();
                                   _controller.isRoomOpen = false;
-                                  _controller.currentActiveSession.value = null;
-                                  _controller.stopLiveBubbleAndNotification(widget.session.id);
                                   await _controller.stopBroadcast(
                                     widget.session.id,
                                   );
-                                  await _controller.stopSession(
+                                  final stopped = await _controller.stopSession(
                                     widget.session.id,
                                   );
+                                  if (!stopped) {
+                                    _endedExplicitly = false;
+                                    return;
+                                  }
                                   if (mounted) {
                                     setState(() {
                                       _isCameraOn = false;
@@ -1696,7 +1707,13 @@ class _LiveRoomScreenState extends State<LiveRoomScreen>
         ],
       );
 
-    return Scaffold(
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, result) {
+        if (didPop) return;
+        _showLeaveOrEndDialog();
+      },
+      child: Scaffold(
       backgroundColor: Colors.black,
       body: Obx(() {
         final callCtrl = Get.isRegistered<CallController>() ? Get.find<CallController>() : null;
@@ -1714,7 +1731,81 @@ class _LiveRoomScreenState extends State<LiveRoomScreen>
         }
         return liveStreamUI;
       }),
+      ),
     );
+  }
+
+  Future<void> _showLeaveOrEndDialog() async {
+    if (_isExitDialogOpen || !mounted) return;
+    _isExitDialogOpen = true;
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(20),
+        ),
+        title: AppText(
+          'Leave Live Room?'.tr,
+          fontWeight: FontWeight.w700,
+          fontSize: 18,
+        ),
+        content: AppText(
+          'Your live session will stay active so you can rejoin from Home, or end it now for everyone.'
+              .tr,
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop('cancel'),
+            child: AppText('Cancel'.tr, color: Colors.grey),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(context).pop('minimize'),
+            child: AppText(
+              'Keep Live Running'.tr,
+              color: Colors.green.shade700,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(context).pop('end'),
+            child: AppText(
+              'End Live'.tr,
+              color: Colors.red,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ],
+      ),
+    );
+    _isExitDialogOpen = false;
+    if (!mounted) return;
+
+    if (choice == 'minimize') {
+      _endedExplicitly = false;
+      _intentionalDisconnect = true;
+      _controller.currentActiveSession.value = widget.session;
+      _controller.showLiveBubbleAndNotification(widget.session);
+      Navigator.of(context).pop();
+    } else if (choice == 'end') {
+      _endedExplicitly = true;
+      _intentionalDisconnect = true;
+      _reconnectGraceTimer?.cancel();
+      _reconnectRetryTimer?.cancel();
+      _controller.isRoomOpen = false;
+      await _controller.stopBroadcast(widget.session.id);
+      final stopped = await _controller.stopSession(widget.session.id);
+      if (!stopped) {
+        _endedExplicitly = false;
+        return;
+      }
+      if (mounted) {
+        setState(() {
+          _isCameraOn = false;
+          _isMuted = true;
+        });
+        Navigator.of(context).pop();
+      }
+    }
   }
 
   Widget _buildControlButton({

@@ -27,8 +27,10 @@ class LiveController extends GetxController {
 
   // Session & UI delegates
   Future<void> getSessions() => _session.getSessions();
-  Future<void> checkCurrentActiveSession({bool autoNavigate = true}) =>
+  Future<void> checkCurrentActiveSession({bool autoNavigate = false}) =>
       _session.checkCurrentActiveSession(autoNavigate: autoNavigate);
+  Future<void> rejoinSession(LiveSessionModel session) =>
+      _session.rejoinSession(session);
   void showLiveBubbleAndNotification(LiveSessionModel session) => _session.showLiveBubbleAndNotification(session);
   void stopLiveBubbleAndNotification(int sessionId) => _session.stopLiveBubbleAndNotification(sessionId);
   Future<void> fetchComments(int sessionId) => _session.fetchComments(sessionId);
@@ -55,7 +57,7 @@ class LiveController extends GetxController {
 
   Future<void> deleteSession(int id) => _broadcast.deleteSession(id);
   Future<void> startSession(int id) => _broadcast.startSession(id);
-  Future<void> stopSession(int id) => _broadcast.stopSession(id);
+  Future<bool> stopSession(int id) => _broadcast.stopSession(id);
   Future<void> updateSession({
     required int id,
     required String title,

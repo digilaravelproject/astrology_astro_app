@@ -8,6 +8,7 @@ import 'package:astro_astrologer/core/widgets/app_text.dart';
 import 'package:astro_astrologer/core/widgets/custom_button.dart';
 import 'package:astro_astrologer/core/widgets/custom_app_bar.dart';
 import 'package:astro_astrologer/features/live/presentation/controllers/live_controller.dart';
+import 'package:astro_astrologer/features/live/presentation/widgets/active_live_banner.dart';
 import 'package:astro_astrologer/features/live/data/models/live_session_model.dart';
 import 'package:astro_astrologer/core/utils/custom_snackbar.dart';
 
@@ -508,6 +509,9 @@ class _LiveScheduleScreenState extends State<LiveScheduleScreen>
       appBar: CustomAppBar(title: 'Live Schedule'.tr),
       body: Column(
         children: [
+          const ActiveLiveBanner(
+            margin: EdgeInsets.fromLTRB(12, 12, 12, 4),
+          ),
           Container(
             color: Colors.white,
             width: double.infinity,

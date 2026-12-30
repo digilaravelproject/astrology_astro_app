@@ -23,7 +23,9 @@ import 'package:astro_astrologer/features/kundli/create_kundli_screen.dart';
 import 'package:astro_astrologer/features/astromall/astromall_orders_screen.dart';
 import 'package:astro_astrologer/features/chat/presentation/pages/assistant_chat_screen.dart';
 import 'package:astro_astrologer/features/orders/presentation/pages/orders_screen.dart';
+import 'package:astro_astrologer/features/live/presentation/controllers/live_controller.dart';
 import 'package:astro_astrologer/features/live/presentation/pages/live_schedule_screen.dart';
+import 'package:astro_astrologer/features/live/presentation/widgets/active_live_banner.dart';
 import 'package:astro_astrologer/features/profile/presentation/screens/settings_screen.dart';
 import 'package:astro_astrologer/features/profile/presentation/screens/my_reviews_screen.dart';
 import 'package:astro_astrologer/features/orders/presentation/pages/history_screen.dart';
@@ -157,6 +159,12 @@ class _HomeScreenState extends State<HomeScreen> {
       }
     } catch (_) {}
 
+    try {
+      if (Get.isRegistered<LiveController>()) {
+        Get.find<LiveController>().checkCurrentActiveSession(autoNavigate: false);
+      }
+    } catch (_) {}
+
     // Force UI refresh for anything else if needed
     setState(() {});
   }
@@ -184,6 +192,7 @@ class _HomeScreenState extends State<HomeScreen> {
               padding: const EdgeInsets.all(16),
               sliver: SliverList(
                 delegate: SliverChildListDelegate([
+                  const ActiveLiveBanner(),
                   _buildGreeting(authController),
                   const SizedBox(height: 12),
                   _buildServiceCard(),

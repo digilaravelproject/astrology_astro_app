@@ -8,6 +8,7 @@ import 'package:astro_astrologer/features/chat/presentation/widgets/floating_cha
 import 'package:astro_astrologer/features/chat/presentation/pages/chat_screen.dart';
 import 'package:astro_astrologer/features/chat/presentation/bindings/chat_binding.dart';
 import 'package:astro_astrologer/features/call/presentation/controllers/call_controller.dart';
+import 'package:astro_astrologer/features/live/presentation/controllers/live_controller.dart';
 
 import 'package:astro_astrologer/core/services/local_notification_service.dart';
 import 'package:astro_astrologer/core/services/websocket/websocket_service.dart';
@@ -53,6 +54,9 @@ class DashboardController extends GetxController with WidgetsBindingObserver {
         if (Get.isRegistered<CallController>()) {
           Get.find<CallController>().checkCurrentActiveCallSession();
         }
+        if (Get.isRegistered<LiveController>()) {
+          Get.find<LiveController>().checkCurrentActiveSession(autoNavigate: false);
+        }
       }
     }
   }
@@ -68,6 +72,9 @@ class DashboardController extends GetxController with WidgetsBindingObserver {
       _coldBootChecked = true;
       checkCurrentActiveSession(navigateDirectly: shouldNavigate);
       Get.find<CallController>().checkCurrentActiveCallSession();
+      if (Get.isRegistered<LiveController>()) {
+        Get.find<LiveController>().checkCurrentActiveSession(autoNavigate: false);
+      }
     }
   }
 
